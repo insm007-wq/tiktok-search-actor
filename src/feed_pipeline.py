@@ -55,6 +55,16 @@ def _passes_filters(
     return True
 
 
+def _mirror_cookie_str(page_cookies: dict) -> str | None:
+    """미러링 다운로드에 붙일 세션 쿠키 (ttwid + tt_chain_token)."""
+    parts = []
+    for k in ("ttwid", "tt_chain_token"):
+        v = (page_cookies.get(k) or "").strip()
+        if v:
+            parts.append(f"{k}={v}")
+    return "; ".join(parts) or None
+
+
 def _page_all_older_than(items: list, cutoff_ts: int) -> bool:
     """페이지의 (고정 게시물 제외) 모든 항목이 cutoff 이전이면 True.
 
@@ -109,6 +119,8 @@ async def _collect_paginated(
     collected = 0
     cursor: int | str = 0
     deadline = time.monotonic() + _FEED_DEADLINE_SEC
+    seen_ids: set[str] = set()  # 페이지 간 중복 row 방지 (결과당 과금)
+    skipped_duplicates = 0
     mirror_sem = asyncio.Semaphore(8) if mirror_videos else None
     pending: list[Any] = []
 
@@ -144,14 +156,7 @@ async def _collect_paginated(
             break
 
         page_cookies = _cookie_dict(client)
-        _sess_ttwid = (page_cookies.get("ttwid") or "").strip()
-        _sess_chain = (page_cookies.get("tt_chain_token") or "").strip()
-        _ck_parts = []
-        if _sess_ttwid:
-            _ck_parts.append(f"ttwid={_sess_ttwid}")
-        if _sess_chain:
-            _ck_parts.append(f"tt_chain_token={_sess_chain}")
-        _ck_str = "; ".join(_ck_parts) or None
+        _ck_str = _mirror_cookie_str(page_cookies)
 
         page_items: list[dict] = []
         page_mirror_tasks: list[Any] = []
@@ -187,6 +192,11 @@ async def _collect_paginated(
             )
             if item_data is None:
                 continue
+            _uid = str(item_data.get("id") or "")
+            if _uid in seen_ids:
+                skipped_duplicates += 1
+                continue
+            seen_ids.add(_uid)
             if extra_item_fields:
                 item_data.update(extra_item_fields)
             page_items.append(item_data)
@@ -219,7 +229,9 @@ async def _collect_paginated(
             if isinstance(r, Exception):
                 actor.log.warning(f"[{label}] push 태스크 실패: {type(r).__name__}: {r}")
 
-    actor.log.info(f"[{label}] 수집 완료 {collected}/{max_items}")
+    actor.log.info(
+        f"[{label}] 수집 완료 {collected}/{max_items} duplicates_skipped={skipped_duplicates}"
+    )
     await _safe_status(f"✓ [{label}] {collected}개 수집 완료")
     return collected
 
@@ -361,63 +373,71 @@ async def process_videos(
     opaque_play_url_ttl_sec: int = 86400,
     mirror_videos: bool = False,
     mirror_video_bytes: int = 262144,
+    concurrency: int = 1,
 ) -> int:
-    actor.log.info(f"🎬 비디오 URL {len(video_urls)}개 메타 수집 시작")
-    collected = 0
+    """비디오 URL 목록 → 영상별 상세 조회·push. concurrency 개까지 병렬 (기본 1 = 순차, 입력 순서 유지)."""
+    actor.log.info(f"🎬 비디오 URL {len(video_urls)}개 메타 수집 시작 (동시 {max(1, concurrency)})")
     mirror_sem = asyncio.Semaphore(8) if mirror_videos else None
+    work_sem = asyncio.Semaphore(max(1, concurrency))
 
+    seen_vids: set[str] = set()
+    vids: list[str] = []
     for raw_url in video_urls:
         vid = parse_video_id(raw_url)
         if not vid:
             actor.log.warning(f"[video] id 추출 실패 (단축 URL 미지원): {raw_url!r}")
             continue
-        try:
-            struct = await fetch_video_detail(
-                client, actor, vid,
-                ms_token_override=ms_token_override, proxy_config=proxy_config, region=region,
-            )
-        except Exception as e:
-            actor.log.error(f"[video] {vid} fetch 예외: {type(e).__name__}: {e}")
+        if vid in seen_vids:
+            actor.log.info(f"[video] 중복 입력 스킵: {vid}")
             continue
-        if not struct:
-            actor.log.warning(f"[video] {vid} 상세 없음 (삭제·비공개 가능)")
-            continue
+        seen_vids.add(vid)
+        vids.append(vid)
 
-        page_cookies = _cookie_dict(client)
-        _sess_ttwid = (page_cookies.get("ttwid") or "").strip()
-        _sess_chain = (page_cookies.get("tt_chain_token") or "").strip()
-        _ck_parts = []
-        if _sess_ttwid:
-            _ck_parts.append(f"ttwid={_sess_ttwid}")
-        if _sess_chain:
-            _ck_parts.append(f"tt_chain_token={_sess_chain}")
-        _ck_str = "; ".join(_ck_parts) or None
-
-        item_data, play_display, _ = build_item(
-            struct,
-            page_cookies=page_cookies,
-            use_wsrv_thumbnail=use_wsrv_thumbnail,
-            include_preview_embed_html=include_preview_embed_html,
-            include_opaque_preview_video_url=include_opaque_preview_video_url,
-            play_url_hmac_secret=play_url_hmac_secret,
-            opaque_play_url_ttl_sec=opaque_play_url_ttl_sec,
-            fallback_id=vid,
-        )
-        if item_data is None:
-            continue
-        item_data["inputType"] = "video"
-
-        if mirror_videos and play_display and item_data.get("id") and mirror_sem is not None:
-            async with mirror_sem:
-                url = await _mirror_video_to_kv_raw(
-                    actor, client, play_display, _ck_str, mirror_video_bytes,
-                    str(item_data["id"]), ua=_FIXED_UA,
+    async def _one(vid: str) -> bool:
+        async with work_sem:
+            try:
+                struct = await fetch_video_detail(
+                    client, actor, vid,
+                    ms_token_override=ms_token_override, proxy_config=proxy_config, region=region,
                 )
-            if url:
-                item_data["previewVideoUrl"] = url
+            except Exception as e:
+                actor.log.error(f"[video] {vid} fetch 예외: {type(e).__name__}: {e}")
+                return False
+            if not struct:
+                actor.log.warning(f"[video] {vid} 상세 없음 (삭제·비공개 가능)")
+                return False
 
-        await actor.push_data(item_data)
-        collected += 1
+            page_cookies = _cookie_dict(client)
+            item_data, play_display, _ = build_item(
+                struct,
+                page_cookies=page_cookies,
+                use_wsrv_thumbnail=use_wsrv_thumbnail,
+                include_preview_embed_html=include_preview_embed_html,
+                include_opaque_preview_video_url=include_opaque_preview_video_url,
+                play_url_hmac_secret=play_url_hmac_secret,
+                opaque_play_url_ttl_sec=opaque_play_url_ttl_sec,
+                fallback_id=vid,
+            )
+            if item_data is None:
+                return False
+            item_data["inputType"] = "video"
 
+            if mirror_videos and play_display and item_data.get("id") and mirror_sem is not None:
+                async with mirror_sem:
+                    url = await _mirror_video_to_kv_raw(
+                        actor, client, play_display, _mirror_cookie_str(page_cookies),
+                        mirror_video_bytes, str(item_data["id"]), ua=_FIXED_UA,
+                    )
+                if url:
+                    item_data["previewVideoUrl"] = url
+
+            await actor.push_data(item_data)
+            return True
+
+    results = await asyncio.gather(*[_one(v) for v in vids], return_exceptions=True)
+    for vid, r in zip(vids, results):
+        if isinstance(r, Exception):
+            actor.log.error(f"[video] {vid} 처리 예외: {type(r).__name__}: {r}")
+    collected = sum(1 for r in results if r is True)
     actor.log.info(f"[video] 수집 완료 {collected}/{len(video_urls)}")
     return collected

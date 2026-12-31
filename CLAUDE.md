@@ -35,9 +35,9 @@ python -m py_compile src/*.py       # 구문 검사
 ## 아키텍처 (여러 파일을 봐야 보이는 부분)
 
 ### 실행 순서 (`src/main.py`)
-1. X-Bogus Node 상주 프로세스 preheat (`xbogus.preheat_signer`, executor에서) → 입력 파싱 → Apify 프록시 설정 (기본 RESIDENTIAL, 프록시 국가는 검색 `location`과 별개로 `KR→JP→DE→US→GB` 순 로테이션).
+1. X-Bogus Node 상주 프로세스 preheat (`xbogus.preheat_signer`, executor에서) → 입력 파싱(`_as_str_list`로 문자열·리스트 모두 허용, `_dedupe`로 키워드·프로필·해시태그·비디오 id 중복 제거, `_int_input`으로 숫자 범위 고정) → Apify 프록시 설정 (기본 RESIDENTIAL, 프록시 국가는 검색 `location`과 별개로 `KR→JP→DE→US→GB` 순 로테이션).
 2. **세션 확보**: KV Store `tiktok-session-shared`/`tiktok_session_cache`(TTL 12h, 액터 간 공유)에서 ttwid·tt_chain_token·msToken·device_id 복원. 불완전하면 Railway `/mstoken` 원격 토큰 조회와 3-step 웜업(`/` → `/explore` → `/search?q=`)을 `asyncio.gather`로 병렬 실행.
-3. 검색 → 피드(프로필·해시태그) → 비디오 순으로 **순차 단계** 실행. 각 단계 타임아웃은 `main._stage_budget` = min(검색·피드 180s / 비디오 무제한, `ACTOR_TIMEOUT_AT`까지 남은 시간 − 30s). 검색은 키워드당 30s(`_KEYWORD_DEADLINE_SEC`), 피드는 라벨당 60s(`feed_pipeline._FEED_DEADLINE_SEC`) 하드 데드라인이 추가로 있다(페이지 사이에서만 검사). 동시성은 모두 `maxConcurrentKeywords`(1~16) 세마포어 공유.
+3. 검색 → 피드(프로필·해시태그) → 비디오 순으로 **순차 단계** 실행. 각 단계 타임아웃은 `main._stage_budget` = min(검색·피드 180s / 비디오 무제한, `ACTOR_TIMEOUT_AT`까지 남은 시간 − 30s). 단계 데드라인까지 `_KEYWORD_SLOT_SEC`(35s)/`_FEED_SLOT_SEC`(65s)보다 적게 남으면 새 키워드·라벨은 **시작하지 않고 스킵**(로그 `[DEADLINE] … 시작하지 않은`) — 강제 취소하면 받아 둔 row 가 push 전에 버려지기 때문. `wait_for`는 +15s 여유를 둔 백스톱. 비디오 단계는 `maxConcurrentKeywords` 만큼 병렬. 검색은 키워드당 30s(`_KEYWORD_DEADLINE_SEC`), 피드는 라벨당 60s(`feed_pipeline._FEED_DEADLINE_SEC`) 하드 데드라인이 추가로 있다(페이지 사이에서만 검사). 동시성은 모두 `maxConcurrentKeywords`(1~16) 세마포어 공유.
 4. 종료 시 세션 KV 저장 — 단 `client._tt_auth_failed`(2483 등)면 저장하지 않고 기존 레코드를 지운다.
 
 ### 공유 상태는 `AsyncSession` 객체 속성
@@ -58,7 +58,8 @@ python -m py_compile src/*.py       # 구문 검사
 
 ### Row 변환과 출력
 - `item_builder.build_item` — raw item(snake_case `aweme_info` 검색 응답 / camelCase `itemStruct` 피드 응답 양쪽 허용) → 데이터셋 row. 필드 추출 헬퍼는 `aweme_fields.py`, 재생 URL 후보 선정은 `play_url.py`/`url_sorting.py`.
-- 단, **`search_pipeline.process_keyword` 는 아직 `build_item` 을 쓰지 않고 자체 사본을 가진다** — 출력 필드를 바꿀 땐 두 곳 모두 수정해야 한다.
+- 검색(`search_pipeline.process_keyword`)도 2026-12-31부터 `build_item` 을 쓴다 (필터·중복 제거는 검색 루프에서, row 조립은 `build_item`, 그 뒤 `inputType`을 `id` 바로 다음에 끼워 기존 키 순서 유지). 리팩터 전후 출력이 합성 데이터 721 row 에서 바이트 단위로 동일함을 확인했다. 출력 필드는 이제 `build_item` 한 곳만 고치면 된다.
+- `channel.followers` 는 `author.follower_count/followerCount` → 없으면 형제 키 `authorStats/author_stats` 에서 읽는다 (검색 row 가 전부 null 이던 문제 대응, 실제 응답 구조로는 미검증).
 - 피드 모드는 `extra_item_fields`로 `inputType`/`sourceProfile`/`sourceHashtag`/`authorFollowers`를 덧붙인다. 출력 필드를 추가하면 `.actor/dataset_schema.json`도 갱신.
 - 미러링(`media_mirror._mirror_video_to_kv`): 영상 앞부분(`mirrorVideoBytes`)을 KV에 저장해 안정적인 `previewVideoUrl` 제공. 페이지 단위로 미러 태스크를 모은 뒤 `push_data`.
 - `proxy_url.py` / `PROXY_BASE` 는 Railway 프록시 허브(`constants.RAILWAY_BASE_ORIGIN`)를 가리킨다 (현재 죽어 있음 — 아래 "검증 상태" 참고).
@@ -81,6 +82,7 @@ python -m py_compile src/*.py       # 구문 검사
 
 - **프로필/해시태그/비디오 모드는 실제 TikTok API로 검증되지 않았다.** 엔드포인트 파라미터와 resolver 추출 경로는 지식 기반 구현이므로 `apify run`으로 실제 계정·태그를 돌려 secUid 해석과 페이지네이션을 확인하는 것이 최우선 과제.
 - `mirrorVideos` 기본값은 2026-12-31 `false` 로 변경 (영상마다 앞 256KB 를 레지덴셜 프록시로 받아 1,000건당 약 0.26GB ≈ $2 의 프록시 비용 발생 — 가격 경쟁력 문제). 미러링이 꺼지면 `previewVideoUrl` 은 TikTok CDN 원본 URL(수 시간 후 만료)이다. 미리보기가 필요한 소비자는 입력에 `mirrorVideos: true` 를 명시해야 한다.
+- 결과당 과금이라 중복 row 는 이중 청구다 → 검색은 키워드별, 피드는 라벨별, 비디오는 입력 id 별로 같은 영상 id 를 건너뛴다 (`duplicates_skipped` 로그). 실제 테스트 런에서 TikTok 이 한 페이지에 같은 영상을 연달아 두 번 내려준 사례가 있었고, `has_more=false` 시 1회 강제 재요청(`cursor=collected`)도 겹치는 결과를 돌려줄 수 있다.
 - 검색 모드는 원본 레포 시절부터 실서비스에서 동작해 왔다. 검색 row 포맷은 외부 소비자(틱톡킬라 `lib/scrapers/tiktok.ts`)가 의존하므로 필드 제거·이름 변경 금지 (추가는 가능).
 - **Railway `proxy_apify` 서비스(`constants.RAILWAY_BASE_ORIGIN`)는 2026-12-31 기준 죽어 있음** ("Application not found" 404). 원격 msToken·`/v/:id` 프록시 URL은 폴백으로 넘어가 액터는 동작하지만, `TIKTOK_VIDEO_PROXY_SECRET` 이 설정돼 있으면 미러링되지 않은 row(미러링 실패 또는 `mirrorVideos=false`, 즉 기본 상태의 모든 row)에 죽은 Railway `previewVideoUrl` 이 남는다 → Apify 콘솔 env 확인 필요. 서비스 소스는 별도 레포 `insm007-wq/proxy-apify`.
 - 2026-12-31 안정성 패치(`ACTOR_SEARCH_REVISION=20261231_v2_stability`)에서 해결: X-Bogus 이벤트 루프 블로킹·응답 무한 대기·stderr 파이프 막힘, 죽어 있던 3회차 재시도 경로, Railway 재시도 낭비, 단계별 시간 예산 누적, 프로필 `dateRange` 조기 종료(한 페이지가 고정 게시물 제외 전부 cutoff 이전이면 중단). 로컬 가짜 클라이언트 테스트로만 검증했고 실제 TikTok 대상 확인은 Apify 테스트 런으로 해야 한다.
@@ -88,11 +90,32 @@ python -m py_compile src/*.py       # 구문 검사
   - 입력 스키마 `strictKeywordMatch` 기본값(false)과 `process_keyword` 함수 기본값(True) 불일치 (현재는 main이 명시 전달해 무해). `maxConcurrentKeywords`가 피드 동시성까지 제어하는 점도 이름과 어긋남.
   - 비디오 모드는 모든 요청이 `cache_key="video"` 하나를 공유 → verifyFp·impersonate 캐시가 영상 간 공유됨. 영상도 하나씩 순차 처리.
   - 검색 단계 180s 상한 때문에 `maxConcurrentKeywords=1`에서 키워드가 많으면(키워드당 최대 30s) 뒤쪽 키워드는 실행되지 않는다 (청구 시간 상한 목적의 의도된 동작으로 보임).
-- 권장 작업 순서: ① Apify 테스트 런으로 profile/hashtag/video 실측 → ② Railway 의존 정리 → ③ `search_pipeline`을 `build_item` 기반으로 바꿔 중복 제거 → ④ 의존성 업그레이드(별도 브랜치) → ⑤ 순수 함수(`normalize_*`, `parse_video_id`, `_universal_data`, `build_item`) 단위 테스트를 레포에 추가.
+- 권장 작업 순서: ① Apify 테스트 런으로 profile/hashtag/video 실측 → ② Railway 재가동(아래 "Railway·미러링 재가동 기록") → ③ 의존성 업그레이드(별도 브랜치) → ④ 순수 함수(`normalize_*`, `parse_video_id`, `_universal_data`, `build_item`) 단위 테스트를 레포에 추가. (`build_item` 통합은 2026-12-31 완료)
+
+## Railway·미러링 재가동 기록 (나중에 다시 쓸 예정 — 코드는 지우지 않고 남겨 둠)
+
+사용자는 Railway 프록시 서버(`proxy_apify`)를 나중에 다시 살릴 계획이고, 영상 미러링(`mirrorVideos`)도 추후 다시 쓸 수 있다. 관련 코드(`mstoken_remote.py`, `proxy_url.py`, `media_mirror.py`, `constants.RAILWAY_BASE_ORIGIN`)는 그대로 두었다.
+
+Railway 가 하던 일:
+- `/mstoken` — Puppeteer 실브라우저로 진짜 msToken 발급 (`mstoken_remote.fetch_remote_ms_token`). 지금은 랜덤 msToken 으로 검색이 통과하지만, TikTok 이 msToken 검증을 시작하면 이것이 대책이다.
+- `/v/:videoId` — HMAC 서명 영상 스트리밍 프록시 (`proxy_url.build_proxy_url`, `TIKTOK_VIDEO_PROXY_SECRET` 이 있을 때 `previewVideoUrl` 로 씀). Apify 레지덴셜 프록시 비용 없이 브라우저에서 바로 재생되는 URL.
+- `/?url=`, `/p/v1/` — 예전 릴레이·opaque URL (`PROXY_BASE`, `includeOpaquePreviewVideoUrl`).
+
+Railway 재가동 체크리스트:
+1. `~/project/proxy-apify` 를 Railway 에 재배포 (서비스 env: `VIDEO_PROXY_SECRET`, `MSTOKEN_API_KEY`, IPRoyal `PROXY_*`).
+2. 새 도메인으로 `constants.RAILWAY_BASE_ORIGIN` 수정 (또는 env `TIKTOK_MSTOKEN_URL`·`TIKTOK_VIDEO_PROXY_BASE`·`TIKTOK_PREVIEW_PROXY_BASE` 로 덮어쓰기).
+3. Apify 콘솔 env: `TIKTOK_VIDEO_PROXY_SECRET`(= Railway `VIDEO_PROXY_SECRET`), `TIKTOK_MSTOKEN_API_KEY`, 선택 `TIKTOK_USE_REMOTE_SESSION=1`.
+4. 테스트 런 로그에서 `[STAGE:MSTOKEN] acquired` 확인 (`http=404 → 이번 런에서 remote 호출 중단` 이 없어야 함), `previewVideoUrl` 이 새 도메인이고 재생되는지 확인.
+- **Railway 가 죽어 있는 동안에는 콘솔의 `TIKTOK_VIDEO_PROXY_SECRET` 을 지워 둔다** — 있으면 미러링 안 된 row 의 `previewVideoUrl` 이 죽은 Railway URL 이 된다 (2026-12-31 테스트 런에서 실제로 1건 확인, 콘솔에 설정돼 있음).
+
+미러링 재사용 시 주의:
+- 입력 `mirrorVideos: true` 로 켠다 (기본 false). 영상마다 앞 `mirrorVideoBytes`(256KB)를 **Apify 레지덴셜 프록시**로 받아 KV 에 저장 → 1,000건당 약 0.26GB ≈ $2 (GOLD $7/GB 기준 $1.84).
+- Apify 가격에 `video-mirror` 이벤트("Mirrored preview clip", Free $0.004 = $4.00/1,000, 등급 자동 할인)를 등록했지만 **코드는 아직 `Actor.charge("video-mirror")` 를 호출하지 않는다** (apify 3.3.2 에 `Actor.charge(event_name, count)` 있음 확인). 플랫폼 비용 부담을 개발자로 바꾸기 전에 미러링 성공 1건마다 청구하는 코드를 넣어야 적자를 막는다. 이벤트가 활성화되기 전 청구 호출은 예외 처리할 것.
 
 ## 운영 맥락
 
 - Apify 계정 `paul_44` 에는 액터가 3개(TikTok Search Scraper, Tiktok Download Max, Rednote(Xiaohongshu) Download) 있지만, **사용자는 TikTok Search Scraper 하나만 관리한다.** 나머지 둘은 버리기로 결정했으므로 손대지 않는다.
+- 가격(2026-12-31 사용자가 콘솔에서 설정 중, 확정 여부 미확인): PPE, Store discounts(등급 자동 10/20/30% 할인), Video result Free $0.35/1,000, Actor Start $0.001(메모리 GB당), Mirrored preview clip $4.00/1,000. 인상 항목이 있어 Apify 가 14일 뒤(2027-01-14) 적용으로 안내, 인상은 월 1회만 가능. 플랫폼 비용은 아직 사용자 부담(`isPPEPlatformUsagePaidByUser`) — 미러링 청구 코드 배포 후 끄기로 함. 경쟁: 검색 전용 액터는 $0.085~$0.40/1,000(플랫폼 비용 포함), 1위 clockworks $3.70→$1.70.
 - 2026-12-31 세 액터 모두 **"Output schema is missing"** 으로 Apify Store 에서 delist 됨 (액터 자체는 직접 링크·API 로 계속 실행 가능). 대응으로 `.actor/output_schema.json` 추가 + `actor.json` 에 `"output": "./output_schema.json"` 연결. 리빌드하면 Apify 가 자동 재검사 후 재등록한다.
 - Railway 가 죽었는데도 액터가 계속 돌았던 이유: 필수 쿠키(ttwid, tt_chain_token)는 액터가 Apify 프록시로 직접 웜업해 얻고, msToken 은 `mstoken.resolve_ms_token` 폴백 사슬 끝의 랜덤 생성값으로도 검색 API 가 통과했으며, `previewVideoUrl` 은 KV 미러링이 덮어썼기 때문 (당시 `mirrorVideos` 기본 true). 매 런 `[STAGE:MSTOKEN] http=404` 경고가 찍힌다.
 - 관련 로컬 폴더(`~/project/`): `proxy-apify` = Railway 서비스 소스(`server.js`, `mstoken_service.js`, `railway.toml`). 재배포하면 `constants.RAILWAY_BASE_ORIGIN` 을 새 도메인으로 바꿔야 한다.

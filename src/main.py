@@ -51,20 +51,51 @@ def _stage_budget(cap_sec: float | None) -> float | None:
     return budget if cap_sec is None else min(cap_sec, budget)
 
 
-def _collapse_search_whitespace(s: str) -> str:
-    """검색어 내 공백 제거 (한글 '축구 선수' → '축구선수' 등 federation_empty 완화 시도)."""
-    return "".join(s.split())
+# 단계 데드라인이 이 시간 안으로 남으면 새 키워드/라벨을 시작하지 않는다 (시작해도 끝내지 못하고
+# 강제 취소되면, 받아 둔 row 까지 push 전에 버려지므로). 값 = 라벨당 하드 데드라인 + 여유.
+_KEYWORD_SLOT_SEC = 35   # search_pipeline._KEYWORD_DEADLINE_SEC(30) + 5
+_FEED_SLOT_SEC = 65      # feed_pipeline._FEED_DEADLINE_SEC(60) + 5
+# wait_for 백스톱 여유 — 페이지 fetch 하나가 라벨 데드라인을 넘겨 끝나는 경우 대비
+_STAGE_GRACE_SEC = 15
 
 
-def _is_first_search_page(
-    cursor: int | str, search_id: str, collected: int
-) -> bool:
-    if collected != 0 or (search_id and str(search_id).strip()):
-        return False
+def _as_str_list(v: Any) -> list[str]:
+    """문자열 하나 또는 리스트 → 공백 제거된 비어있지 않은 문자열 리스트.
+    (문자열을 그대로 for 문에 넣으면 글자 단위로 쪼개져 글자마다 검색·과금되는 사고 방지)"""
+    if v is None:
+        return []
+    if isinstance(v, str):
+        return [v.strip()] if v.strip() else []
+    if isinstance(v, (list, tuple)):
+        return [str(x).strip() for x in v if x is not None and str(x).strip()]
+    return []
+
+
+def _dedupe(values: list[str], key=lambda s: s.casefold()) -> list[str]:
+    """순서 유지 중복 제거 — 같은 입력을 두 번 넣으면 같은 결과가 두 번 과금된다."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for v in values:
+        k = key(v)
+        if k and k not in seen:
+            seen.add(k)
+            out.append(v)
+    return out
+
+
+def _int_input(v: Any, default: int, lo: int, hi: int) -> int:
     try:
-        return int(cursor) == 0  # type: ignore[arg-type]
+        n = int(v)
     except (TypeError, ValueError):
-        return str(cursor).strip() in ("0", "")
+        return default
+    return max(lo, min(n, hi))
+
+
+def _float_input(v: Any, default: float) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default
 
 
 async def _kv_load_session(actor: Actor) -> dict:
@@ -153,28 +184,31 @@ async def main():
 
         input_data = await actor.get_input() or {}
 
-        keywords = input_data.get("keywords", [])
-        if not keywords and input_data.get("keyword"):
-            keywords = [input_data.get("keyword")]
+        from resolvers import normalize_username, normalize_hashtag, parse_video_id
+
+        keywords = _as_str_list(input_data.get("keywords"))
+        if not keywords:
+            keywords = _as_str_list(input_data.get("keyword"))  # 레거시 단일 필드
+        keywords = _dedupe(keywords)
 
         # 통합 액터 — 검색 외 입력 모드 (프로필 / 해시태그 / 비디오 URL)
-        def _as_str_list(v) -> list[str]:
-            if v is None:
-                return []
-            if isinstance(v, str):
-                return [v] if v.strip() else []
-            if isinstance(v, list):
-                return [str(x).strip() for x in v if str(x).strip()]
-            return []
+        profiles = _dedupe(
+            _as_str_list(input_data.get("profiles")),
+            key=lambda s: normalize_username(s).casefold(),
+        )
+        hashtags = _dedupe(
+            _as_str_list(input_data.get("hashtags")),
+            key=lambda s: normalize_hashtag(s).casefold(),
+        )
+        video_urls = _dedupe(
+            _as_str_list(input_data.get("videoUrls")),
+            key=lambda s: parse_video_id(s) or s,
+        )
 
-        profiles = _as_str_list(input_data.get("profiles"))
-        hashtags = _as_str_list(input_data.get("hashtags"))
-        video_urls = _as_str_list(input_data.get("videoUrls"))
-
-        max_items = input_data.get("maxItems", 50)
-        min_duration = float(input_data.get("minDurationSec", 0))
-        min_play_count = int(input_data.get("minPlayCount", 0) or 0)
-        publish_time = int(input_data.get("publishTime", 0) or 0)
+        max_items = _int_input(input_data.get("maxItems", 50), 50, 1, 1000)
+        min_duration = max(0.0, _float_input(input_data.get("minDurationSec", 0), 0.0))
+        min_play_count = max(0, _int_input(input_data.get("minPlayCount", 0), 0, 0, 10**12))
+        publish_time = _int_input(input_data.get("publishTime", 0), 0, 0, 3650)
         # dateRange → publish_time 변환 (publishTime 직접 입력이 없을 때만 적용)
         _DATE_RANGE_MAP = {
             "all": 0, "default": 0,
@@ -185,14 +219,14 @@ async def main():
             "3months": 90, "last_three_months": 90,
             "6months": 180,
         }
-        _date_range_raw = (input_data.get("dateRange") or "").strip().lower()
+        _date_range_raw = str(input_data.get("dateRange") or "").strip().lower()
         if _date_range_raw and not input_data.get("publishTime"):
             publish_time = _DATE_RANGE_MAP.get(_date_range_raw, 0)
-        _sort_raw = (input_data.get("sortType") or "RELEVANCE").strip().upper()
+        _sort_raw = str(input_data.get("sortType") or "RELEVANCE").strip().upper()
         _SORT_MAP = {"RELEVANCE": 0, "MOST_LIKED": 1, "LATEST": 2, "DATE_POSTED": 2}
         sort_type_code = _SORT_MAP.get(_sort_raw, 0)
-        location_code = (input_data.get("location") or "US").strip().upper() or "US"
-        ms_token_input = (input_data.get("msToken") or "").strip() or None
+        location_code = str(input_data.get("location") or "US").strip().upper() or "US"
+        ms_token_input = str(input_data.get("msToken") or "").strip() or None
         include_search_keywords = bool(input_data.get("includeSearchKeywords", False))
         use_wsrv_thumbnail = bool(input_data.get("useWsrvThumbnail", True))
         # 원인 조사: 입력 생략 시 기본 false(프로브 비활성). 명시 true 또는 env TIKTOK_PLAY_URL_DIAG 로 켬.
@@ -315,7 +349,7 @@ async def main():
                 "diagnosePlayUrls 켜졌으나 diagnosePlayUrlMaxItems=0 → 프로브 없음"
             )
 
-        max_concurrent = max(1, min(int(input_data.get("maxConcurrentKeywords", 1) or 1), 16))
+        max_concurrent = _int_input(input_data.get("maxConcurrentKeywords", 1), 1, 1, 16)
 
         async with AsyncSession() as client:
             client._tt_proxy = proxy
@@ -420,8 +454,16 @@ async def main():
             sem = asyncio.Semaphore(max_concurrent)
             run_counter = RunCounter()
 
+            _search_deadline: float | None = None  # monotonic; _stage_budget 결정 후 설정
+            skipped_kw: list[str] = []
+
             async def _run_kw(kw: str) -> None:
                 async with sem:
+                    if _search_deadline is not None and (
+                        time.monotonic() > _search_deadline - _KEYWORD_SLOT_SEC
+                    ):
+                        skipped_kw.append(kw)
+                        return
                     try:
                         n = await process_keyword(
                             actor,
@@ -470,12 +512,18 @@ async def main():
                     # 결과를 cancel/discard 하지 않도록. _run_kw 가 이미 try/except 로 감쌌지만
                     # 그 외 예외(예: cancel·BaseException)도 격리하기 위한 이중 가드.
                     _search_budget = _stage_budget(_ACTOR_DEADLINE_SEC)
+                    if _search_budget is not None:
+                        _search_deadline = time.monotonic() + _search_budget
                     _kw_results = await asyncio.wait_for(
                         asyncio.gather(
                             *[_run_kw(kw) for kw in keywords],
                             return_exceptions=True,
                         ),
-                        timeout=_search_budget,
+                        timeout=(
+                            _search_budget + _STAGE_GRACE_SEC
+                            if _search_budget is not None
+                            else None
+                        ),
                     )
                     for _kw, _res in zip(keywords, _kw_results):
                         if isinstance(_res, BaseException) and not isinstance(_res, asyncio.CancelledError):
@@ -487,6 +535,12 @@ async def main():
                     actor.log.warning(
                         f"[DEADLINE] 검색 단계 {int(_search_budget or 0)}s 도달 — "
                         f"완료된 키워드 결과만 반환하고 종료합니다."
+                    )
+                if skipped_kw:
+                    actor.log.warning(
+                        f"[DEADLINE] 검색 단계 시간 부족으로 시작하지 않은 키워드 {len(skipped_kw)}개: "
+                        f"{skipped_kw[:10]}{' …' if len(skipped_kw) > 10 else ''} "
+                        f"(maxConcurrentKeywords 를 올리거나 나눠서 실행하세요)"
                     )
                 actor.log.info(f"[TIMING:search_all_kw] {int((time.monotonic() - _t_search) * 1000)}ms")
                 actor.log.info(run_counter.summary())
@@ -521,9 +575,21 @@ async def main():
                 )
 
                 feed_sem = asyncio.Semaphore(max_concurrent)
+                _feed_deadline: float | None = None
+                skipped_feed: list[str] = []
+
+                def _no_time_for_feed(label: str) -> bool:
+                    if _feed_deadline is not None and (
+                        time.monotonic() > _feed_deadline - _FEED_SLOT_SEC
+                    ):
+                        skipped_feed.append(label)
+                        return True
+                    return False
 
                 async def _run_profile(u: str) -> None:
                     async with feed_sem:
+                        if _no_time_for_feed(f"@{u}"):
+                            return
                         try:
                             await process_profile(actor, client, u, max_items, **_list_common)
                         except Exception as e:
@@ -531,6 +597,8 @@ async def main():
 
                 async def _run_hashtag(t: str) -> None:
                     async with feed_sem:
+                        if _no_time_for_feed(f"#{t}"):
+                            return
                         try:
                             await process_hashtag(actor, client, t, max_items, **_list_common)
                         except Exception as e:
@@ -542,14 +610,25 @@ async def main():
                 )
                 if _feed_tasks:
                     _feed_budget = _stage_budget(_ACTOR_DEADLINE_SEC)
+                    if _feed_budget is not None:
+                        _feed_deadline = time.monotonic() + _feed_budget
                     try:
                         await asyncio.wait_for(
                             asyncio.gather(*_feed_tasks, return_exceptions=True),
-                            timeout=_feed_budget,
+                            timeout=(
+                                _feed_budget + _STAGE_GRACE_SEC
+                                if _feed_budget is not None
+                                else None
+                            ),
                         )
                     except asyncio.TimeoutError:
                         actor.log.warning(
                             f"[DEADLINE] 피드 단계 {int(_feed_budget or 0)}s 도달 — 부분 결과 반환"
+                        )
+                    if skipped_feed:
+                        actor.log.warning(
+                            f"[DEADLINE] 피드 단계 시간 부족으로 시작하지 않은 항목 {len(skipped_feed)}개: "
+                            f"{skipped_feed[:10]}{' …' if len(skipped_feed) > 10 else ''}"
                         )
 
                 if video_urls:
@@ -557,7 +636,10 @@ async def main():
                     _video_budget = _stage_budget(None)
                     try:
                         await asyncio.wait_for(
-                            process_videos(actor, client, video_urls, **_feed_common),
+                            process_videos(
+                                actor, client, video_urls,
+                                concurrency=max_concurrent, **_feed_common,
+                            ),
                             timeout=_video_budget,
                         )
                     except asyncio.TimeoutError:

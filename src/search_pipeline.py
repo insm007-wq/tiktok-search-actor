@@ -1,11 +1,10 @@
 # src/search_pipeline.py
-# Phase 2 리팩터 — main.py 에 있던 `process_keyword` 와 관련 헬퍼(썸네일/공유URL/프로브) 분리.
-# 로직은 바이트 보존, 위치 이동만.
+# 검색 모드 파이프라인: 페이지네이션·필터·중복 제거·프록시 국가 로테이션·미러링·push.
+# row 조립은 item_builder.build_item (모든 모드 공용), 재생 URL 프로브 진단 헬퍼는 이 파일에.
 import asyncio
 import random
 import time
 import traceback
-import urllib.parse
 from typing import Any
 
 from session import (
@@ -13,27 +12,15 @@ from session import (
     req_kw as _req_kw,
 )
 from url_sorting import _hostname_lower
-from play_url import (
-    _extract_urls_from_media_value,
-    _play_url_candidates,
-    _best_preview_play_url,
-    _merged_video_block,
-)
+from play_url import _merged_video_block
 from aweme_fields import (
     _aweme_unique_id,
-    _hashtags_from_aweme,
-    _safe_int,
     _statistics_merged,
     _stat_int,
-    _first_url_from_named_keys,
     _uploaded_at_seconds,
     _keyword_match,
 )
-from media_mirror import (
-    _opaque_dataset_video_url,
-    _mirror_video_to_kv as _mirror_video_to_kv_raw,
-)
-from proxy_url import build_proxy_url as _build_proxy_url
+from media_mirror import _mirror_video_to_kv as _mirror_video_to_kv_raw
 from constants import (
     ACTOR_SEARCH_REVISION,
     PROXY_BASE,
@@ -46,6 +33,7 @@ from search_http import (
     _session_search_id,
 )
 from mstoken_remote import fetch_remote_ms_token
+from item_builder import build_item
 
 
 # TikTok 이 "데이터는 있는데 이 페이지 못 내려준다" 류로 돌려주는 soft-nil 시그널.
@@ -62,49 +50,6 @@ def _is_soft_nil(data: dict) -> bool:
         return False
     item = str(info.get("search_nil_item") or "").strip()
     return item in _SOFT_NIL_ITEMS
-
-
-def _preview_embed_html_fragment(embed_url: str | None) -> str | None:
-    if not embed_url:
-        return None
-    u = (
-        embed_url.replace("&", "&amp;")
-        .replace('"', "&quot;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
-    return (
-        f'<iframe src="{u}" title="TikTok preview" width="325" height="578" '
-        'frameborder="0" allow="encrypted-media" allowfullscreen></iframe>'
-    )
-
-
-def _video_url_for_dataset(
-    raw_url: str | None, *, ttwid_value: str | None = None  # noqa: ARG001 — 시그니처 호환 유지
-) -> str | None:
-    """데이터셋 videoUrl — 직접 TikTok CDN URL 을 그대로 반환.
-
-    프리뷰 재생은 TikTok 공식 embed iframe(`/player/v1/{id}`)으로 가능하므로
-    프록시 wrapping 은 하지 않음. CDN URL 자체는 `expire`+`ksign` 서명으로
-    ~12-24h 유효하며, 다운로드/공유 등 외부 용도에 그대로 쓰임.
-    """
-    if raw_url is None or not isinstance(raw_url, str):
-        return None
-    s = raw_url.strip()
-    return s or None
-
-
-def _video_url_list_for_dataset(
-    urls: list[str] | None, *, ttwid_value: str | None = None
-) -> list[str]:
-    if not urls:
-        return []
-    out: list[str] = []
-    for u in urls:
-        w = _video_url_for_dataset(u, ttwid_value=ttwid_value)
-        if w:
-            out.append(w)
-    return out
 
 
 def _tiktok_referer_probe_headers(host: str) -> dict[str, str]:
@@ -245,109 +190,6 @@ def _preview_playback_hint_from_diag(pd: dict[str, Any]) -> str | None:
     return None
 
 
-def _thumbnail_url_candidates(video: dict) -> list[str]:
-    """표지·동적커버 등 URL 후보 (앞쪽 슬롯 우선). 스네이크/카멜·문자열·dict·리스트 모두."""
-    seen: set[str] = set()
-    out: list[str] = []
-    if not isinstance(video, dict):
-        return out
-    key_groups: tuple[tuple[str, ...], ...] = (
-        ("origin_cover", "originCover"),
-        ("dynamic_cover", "dynamicCover"),
-        ("cover",),
-        ("share_cover", "shareCover"),
-        ("ai_dynamic_cover", "aiDynamicCover"),
-        ("animated_cover", "animatedCover"),
-        ("poster", "poster_url", "posterUrl"),
-        ("thumb_url", "thumbUrl"),
-        ("thumbnail_url", "thumbnailUrl"),
-    )
-    for names in key_groups:
-        for name in names:
-            if name not in video:
-                continue
-            urls = _extract_urls_from_media_value(video.get(name))
-            if not urls:
-                continue
-            for s in urls:
-                if s not in seen:
-                    seen.add(s)
-                    out.append(s)
-            break
-    return out
-
-
-def _share_page_url_from_item(raw: dict, aweme: dict) -> str | None:
-    """검색 API가 내려주는 공식 공유 URL(앱·웹과 동일). 수동 조합 URL보다 404가 적음."""
-
-    def from_dict(d: Any) -> str | None:
-        if not isinstance(d, dict):
-            return None
-        for k in ("share_url", "shareUrl", "share_link", "shareLink"):
-            v = d.get(k)
-            if v and str(v).strip().startswith("http"):
-                return str(v).strip()
-        for k in ("share_info", "shareInfo"):
-            si = d.get(k)
-            if isinstance(si, dict):
-                for sk in ("share_url", "shareUrl", "share_link", "shareLink"):
-                    v = si.get(sk)
-                    if v and str(v).strip().startswith("http"):
-                        return str(v).strip()
-        return None
-
-    for d in (raw, aweme):
-        u = from_dict(d)
-        if u:
-            return u
-    vid = aweme.get("video")
-    if isinstance(vid, dict):
-        u = from_dict(vid)
-        if u:
-            return u
-    return None
-
-
-def _tiktok_video_page_url(uid: str | None, uname: str | None) -> str | None:
-    """틱톡 웹 페이지 URL (share_url 없을 때만 폴백)."""
-    if uid is None:
-        return None
-    s = str(uid).strip()
-    if not s or s == "None":
-        return None
-    un = (uname or "").strip()
-    if s.isdigit():
-        if un:
-            return f"https://www.tiktok.com/@{un}/video/{s}"
-        return f"https://www.tiktok.com/video/{s}"
-    # 비숫자 id (생성 fallback) — 프로필로 보냄
-    if un:
-        return f"https://www.tiktok.com/@{un}"
-    return None
-
-
-def _wsrv_thumbnail_url(cdn_url: str | None) -> str | None:
-    """CDN 핫링크 차단 시 브라우저 img용 프록시 (images.weserv.nl / wsrv).
-
-    TikTok CDN 썸네일이 바로 img src에 안 뜰 때 대안 URL로 쓸 수 있음.
-    """
-    if not cdn_url:
-        return None
-    u = str(cdn_url).strip()
-    if not u.startswith("http"):
-        return None
-    q = urllib.parse.urlencode(
-        {"url": u, "w": 480, "fit": "cover", "output": "jpg", "n": "-1"}
-    )
-    full = f"https://images.weserv.nl/?{q}"
-    if len(full) > 7200:
-        q2 = urllib.parse.urlencode({"url": u, "w": 360, "output": "jpg", "n": "-1"})
-        full = f"https://images.weserv.nl/?{q2}"
-    if len(full) > 7200:
-        return None
-    return full
-
-
 async def process_keyword(
     actor,
     client,
@@ -401,6 +243,9 @@ async def process_keyword(
     cutoff_ts = int(time.time()) - _cutoff_days * 86400 if _cutoff_days > 0 else 0
     filtered_by_date = 0
     filtered_by_match = 0
+    # 같은 영상이 한 페이지 안·페이지 사이에 중복으로 내려오는 경우가 있음 (결과당 과금이라 중복 row = 이중 청구)
+    seen_ids: set[str] = set()
+    skipped_duplicates = 0
     actor.log.info(
         f"date filter: publish_time={publish_time} sort_type={sort_type} cutoff_ts={cutoff_ts} "
         f"strict_match={strict_keyword_match}"
@@ -576,18 +421,15 @@ async def process_keyword(
                 if not video:
                     v0 = aweme_d.get("video")
                     video = v0 if isinstance(v0, dict) else {}
-                author = aweme.get("author") or {}
-                if not isinstance(author, dict):
-                    author = {}
-                stats = _statistics_merged(aweme, raw if isinstance(raw, dict) else {})
+                stats = _statistics_merged(aweme_d, raw_d)
 
-                uid = _aweme_unique_id(
-                    raw if isinstance(raw, dict) else {},
-                    aweme if isinstance(aweme, dict) else {},
-                    f"{request_kw}-{cursor}-{idx}",
-                )
+                uid = _aweme_unique_id(raw_d, aweme_d, f"{request_kw}-{cursor}-{idx}")
+                if uid in seen_ids:
+                    skipped_duplicates += 1
+                    continue
+                seen_ids.add(uid)
 
-                duration_sec = video.get("duration", 0)
+                duration_sec = video.get("duration") or 0
                 if duration_sec > 1000:
                     duration_sec = duration_sec / 1000.0
 
@@ -595,166 +437,43 @@ async def process_keyword(
                     continue
 
                 if min_play_count > 0:
-                    _st = _statistics_merged(aweme, raw if isinstance(raw, dict) else {})
-                    if _stat_int(_st, "play_count", "playCount", "v2_play_api_play_count") < min_play_count:
+                    if _stat_int(stats, "play_count", "playCount", "v2_play_api_play_count") < min_play_count:
                         continue
 
                 if cutoff_ts > 0:
-                    _uploaded = _uploaded_at_seconds(aweme)
+                    _uploaded = _uploaded_at_seconds(aweme_d)
                     if _uploaded and _uploaded < cutoff_ts:
                         filtered_by_date += 1
                         continue
 
-                kw_matched_fields = _keyword_match(aweme, original_kw) if original_kw else ["*"]
+                kw_matched_fields = _keyword_match(aweme_d, original_kw) if original_kw else ["*"]
                 if strict_keyword_match and not kw_matched_fields:
                     filtered_by_match += 1
                     continue
 
-                thumb_candidates = _thumbnail_url_candidates(video)
-                play_urls = _play_url_candidates(video)
-                play_display, play_hls, play_candidates = _best_preview_play_url(
-                    play_urls
+                # row 조립은 모든 모드 공용 item_builder.build_item 에 위임 (출력 포맷 단일화).
+                # 검색 row 포맷은 외부 소비자 호환 대상 — 필드 제거·이름 변경 금지.
+                built, play_display, _ = build_item(
+                    raw_d,
+                    page_cookies=_page_cookies,
+                    keyword=original_kw,
+                    use_wsrv_thumbnail=use_wsrv_thumbnail,
+                    include_preview_embed_html=include_preview_embed_html,
+                    include_opaque_preview_video_url=include_opaque_preview_video_url,
+                    play_url_hmac_secret=play_url_hmac_secret,
+                    opaque_play_url_ttl_sec=opaque_play_url_ttl_sec,
+                    fallback_id=f"{request_kw}-{cursor}-{idx}",
                 )
-                play_url_cdn = play_display
-                play_for_dataset = _video_url_for_dataset(
-                    play_display, ttwid_value=_ck_str
-                )
-                play_candidates_dataset = _video_url_list_for_dataset(
-                    play_candidates, ttwid_value=_ck_str
-                )
-                uname = (
-                    author.get("unique_id") or author.get("uniqueId") or ""
-                ).strip()
-                nick = (author.get("nickname") or "").strip()
-                follower_raw = author.get("follower_count")
-                if follower_raw is None or follower_raw == "":
-                    follower_raw = author.get("followerCount")
-                if follower_raw is None or follower_raw == "":
-                    follower_int = None
-                else:
-                    follower_int = _safe_int(follower_raw)
-                channel_url = f"https://www.tiktok.com/@{uname}" if uname else None
-                raw_item = raw if isinstance(raw, dict) else {}
-                page_url = _share_page_url_from_item(
-                    raw_item, aweme if isinstance(aweme, dict) else {}
-                ) or _tiktok_video_page_url(uid, uname)
-                tiktok_embed_url = (
-                    f"https://www.tiktok.com/embed/v2/{uid}"
-                    if uid and str(uid).isdigit()
-                    else None
-                )
-                desc = (aweme.get("desc") or "").strip()
-                title_line = (desc.split("\n", 1)[0] if desc else "") or f"Video {uid}"
-
-                thumb_cdn_first = thumb_candidates[0] if thumb_candidates else None
-
-                thumb_ws = _wsrv_thumbnail_url(thumb_cdn_first) if thumb_cdn_first else None
-                thumb_display = thumb_cdn_first or (
-                    thumb_ws if (use_wsrv_thumbnail and thumb_ws) else None
-                )
-
-                preview_embed_html = (
-                    _preview_embed_html_fragment(tiktok_embed_url)
-                    if include_preview_embed_html
-                    else None
-                )
-                preview_video_opaque = None
-                if include_opaque_preview_video_url and (play_url_hmac_secret or "").strip():
-                    preview_video_opaque = _opaque_dataset_video_url(
-                        play_display,
-                        (play_url_hmac_secret or "").strip(),
-                        ttl_sec=opaque_play_url_ttl_sec,
-                        ttwid_value=_sess_ttwid or None,
-                    )
-
-                # Railway `/v/:videoId` 서명 프록시 URL. TIKTOK_VIDEO_PROXY_SECRET env var 설정 시 생성.
-                # Railway 가 검증 후 TikTok CDN 에서 Referer+쿠키 붙여 스트리밍 → 브라우저 <video> 태그 직접 재생 가능.
-                # 미설정이면 None → previewVideoUrl 은 CDN URL 폴백 (브라우저에서 403 가능성).
-                _proxy_preview_url = (
-                    _build_proxy_url(
-                        video_id=str(uid),
-                        cdn_url=play_display,
-                        session_cookies=_page_cookies,
-                    )
-                    if play_display and uid
-                    else None
-                )
-
-                item_data: dict[str, Any] = {
-                    # --- 검색 row 포맷: 외부 소비자 호환 유지 (필드 제거·이름 변경 금지, 추가만 가능) ---
-                    # previewVideoUrl: 직링크 우선(HLS 제외). 실패 시 playUrlCandidates 순 시도·tiktokEmbedUrl iframe.
-                    # CDN URL은 TTL·ORB 가능 — 콘솔 프리뷰와 직접 재생 결과가 다를 수 있음.
-                    "id": uid,
-                    "inputType": "search",
-                    "title": title_line[:2000] if title_line else f"Video {uid}",
-                    "views": _stat_int(
-                        stats, "play_count", "playCount", "v2_play_api_play_count"
-                    ),
-                    "likes": _stat_int(stats, "digg_count", "diggCount"),
-                    "comments": _stat_int(stats, "comment_count", "commentCount"),
-                    "shares": _stat_int(stats, "share_count", "shareCount"),
-                    "hashtags": _hashtags_from_aweme(aweme),
-                    "channel": {
-                        "username": uname or None,
-                        "name": nick or None,
-                        "url": channel_url,
-                        "followers": follower_int,
-                        "avatar": _first_url_from_named_keys(
-                            author, ("avatar_thumb", "avatarThumb")
-                        ),
-                    },
-                    "video": {
-                        "duration": duration_sec,
-                        "url": play_for_dataset,
-                        "thumbnail": thumb_display,
-                        "cover": thumb_display,
-                    },
-                    # 썸네일 폴백 체인: thumbnail → image → coverImage → …
-                    "thumbnail": thumb_display,
-                    "image": thumb_display,
-                    "coverImage": thumb_display,
-                    "dynamicCover": thumb_display,
-                    "uploadedAt": _uploaded_at_seconds(aweme, raw_d),
-                    # 복사/열기 — UI가 item.url·link·href 등 서로 다른 키를 쓸 수 있음
-                    "url": page_url,
-                    "link": page_url,
-                    "href": page_url,
-                    "postPage": page_url,
-                    "tiktokUrl": page_url,
-                    "videoPage": page_url,
-                    "tiktokEmbedUrl": tiktok_embed_url,
-                    "originalVideoUrl": play_display,
-                    "videoUrl": play_display,
-                    "downloadUrl": play_display,
-                    "previewVideoUrl": _proxy_preview_url or play_for_dataset,
-                    "previewVideoHls": play_hls,
-                    **(
-                        {"previewEmbedHtml": preview_embed_html}
-                        if include_preview_embed_html
-                        else {}
-                    ),
-                    **(
-                        {"previewVideoUrlOpaque": preview_video_opaque}
-                        if include_opaque_preview_video_url
-                        else {}
-                    ),
-                    "playUrlCandidates": play_candidates_dataset,
-                    "thumbnailCdn": thumb_cdn_first,
-                    "thumbnailWsrv": thumb_ws,
-                    "thumbnailProxy": thumb_ws,
-                    "videoUrlCdn": _video_url_for_dataset(
-                        play_url_cdn, ttwid_value=_ck_str
-                    ),
-                }
-                # 키워드 관련도 태그
-                if kw_matched_fields and kw_matched_fields != ["*"]:
-                    item_data["keywordRelevance"] = "high"
-                    item_data["keywordMatchedIn"] = kw_matched_fields
-                else:
-                    item_data["keywordRelevance"] = "none" if original_kw else "n/a"
+                if built is None:
+                    continue
+                # 기존 검색 row 의 키 순서 유지: id 다음에 inputType
+                item_data: dict[str, Any] = {"id": built.pop("id"), "inputType": "search", **built}
+                if not original_kw:
+                    item_data["keywordRelevance"] = "n/a"
                     item_data["keywordMatchedIn"] = []
                 if include_search_keywords:
                     item_data["searchKeyword"] = original_kw
+                play_for_dataset = (item_data.get("video") or {}).get("url")
 
                 diag_lock = getattr(client, "_play_diag_lock", None)
                 if diagnose_play_urls and play_display and diag_lock is not None:
@@ -832,10 +551,22 @@ async def process_keyword(
                 _force_n = int(getattr(client, _force_attr, 0) or 0)
                 if collected < max_items and _force_n < 1:
                     setattr(client, _force_attr, _force_n + 1)
+                    # 다음 오프셋은 "이번 페이지까지 받은 원본 개수" 기준이어야 한다.
+                    # (예전엔 cursor=collected 였는데, 필터·중복으로 걸러진 만큼 오프셋이 뒤로 밀려
+                    #  이미 받은 구간을 다시 요청했다)
+                    try:
+                        _nc = int(next_cursor)
+                    except (TypeError, ValueError):
+                        _nc = None
+                    try:
+                        _cc = int(cursor)
+                    except (TypeError, ValueError):
+                        _cc = 0
+                    _forced = _nc if (_nc is not None and _nc > _cc) else _cc + len(items)
                     actor.log.info(
-                        f"'{original_kw}' - has_more=false ({collected}/{max_items}) → cursor={collected} 재시도 #{_force_n + 1}/1"
+                        f"'{original_kw}' - has_more=false ({collected}/{max_items}) → cursor={_forced} 재시도 #{_force_n + 1}/1"
                     )
-                    cursor = collected
+                    cursor = _forced
                     if buffer:
                         _snapshot = list(buffer)
                         buffer.clear()
@@ -928,7 +659,8 @@ async def process_keyword(
         )
     actor.log.info(
         f"[{original_kw}] filtered_by_date={filtered_by_date} "
-        f"filtered_by_match={filtered_by_match} returned={collected}"
+        f"filtered_by_match={filtered_by_match} duplicates_skipped={skipped_duplicates} "
+        f"returned={collected}"
     )
     # 단계별 단일-라인 요약 (실패 지점 식별용)
     _stage.incr("FETCH", "ok" if collected > 0 else "empty")

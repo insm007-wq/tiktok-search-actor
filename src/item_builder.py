@@ -1,7 +1,6 @@
 # src/item_builder.py
 # 통합 액터 — aweme/raw item → 데이터셋 row 변환.
-# 검색·프로필·해시태그·비디오 모드 모두 이 함수를 공유한다.
-# 로직은 search_pipeline.process_keyword 의 항목 변환부에서 추출 (바이트 보존).
+# 검색·프로필·해시태그·비디오 모드 모두 이 함수를 공유한다 (출력 필드를 바꿀 곳은 여기 한 곳).
 from __future__ import annotations
 
 import urllib.parse
@@ -179,13 +178,6 @@ def build_item(
         kw_matched_fields: 키워드 매칭 필드 (keyword 없으면 ["*"]).
     """
     _sess_ttwid = (page_cookies.get("ttwid") or "").strip()
-    _sess_chain = (page_cookies.get("tt_chain_token") or "").strip()
-    _ck_parts = []
-    if _sess_ttwid:
-        _ck_parts.append(f"ttwid={_sess_ttwid}")
-    if _sess_chain:
-        _ck_parts.append(f"tt_chain_token={_sess_chain}")
-    _ck_str = "; ".join(_ck_parts) or None
 
     aweme = raw.get("aweme_info") or raw.get("awemeInfo") or raw
     raw_d = raw if isinstance(raw, dict) else {}
@@ -221,6 +213,16 @@ def build_item(
     if follower_raw is None or follower_raw == "":
         follower_raw = author.get("followerCount")
     follower_int = None if (follower_raw is None or follower_raw == "") else _safe_int(follower_raw)
+    if follower_int is None:
+        # 웹 API(itemStruct 형태) 응답은 팔로워 수를 author 가 아니라 형제 키 authorStats 에 둔다.
+        # (테스트 런에서 검색 row 의 channel.followers 가 전부 null 이었던 원인 추정 — 없으면 그대로 null)
+        for _src in (aweme_d, raw_d):
+            _ast = _src.get("authorStats") or _src.get("author_stats")
+            if isinstance(_ast, dict):
+                _fv = _ast.get("followerCount", _ast.get("follower_count"))
+                if _fv is not None and _fv != "":
+                    follower_int = _safe_int(_fv)
+                    break
     channel_url = f"https://www.tiktok.com/@{uname}" if uname else None
 
     page_url = _share_page_url_from_item(raw_d, aweme_d) or _tiktok_video_page_url(uid, uname)

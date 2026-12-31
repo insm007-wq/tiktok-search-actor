@@ -11,7 +11,7 @@ def _bool_env(name: str) -> bool:
 SEARCH_API_URL = "https://www.tiktok.com/api/search/item/full/"
 
 # 로그로 배포본 확인용 — 검색 흐름을 바꾸면 값을 올리세요.
-ACTOR_SEARCH_REVISION = "20261231_v2_stability"
+ACTOR_SEARCH_REVISION = "20261231_v3_hardening"
 
 # Railway proxy_apify 허브의 origin (단일 출처). /mstoken /v/:id /p/v1 /?url= 등 모든
 # 엔드포인트가 같은 서비스에 매핑. 도메인 변경 시 이 한 곳만 수정.
