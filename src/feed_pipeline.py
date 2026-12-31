@@ -55,6 +55,32 @@ def _passes_filters(
     return True
 
 
+def _page_all_older_than(items: list, cutoff_ts: int) -> bool:
+    """페이지의 (고정 게시물 제외) 모든 항목이 cutoff 이전이면 True.
+
+    최신순 피드(프로필)에서 이후 페이지는 더 오래된 항목뿐이므로 페이지네이션을 멈춰도 된다.
+    고정(pinned) 게시물은 오래돼도 맨 위에 오므로 판단에서 뺀다. 업로드 시각을 알 수 있는
+    항목이 하나도 없으면 False (판단 보류).
+    """
+    if cutoff_ts <= 0:
+        return False
+    seen = 0
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        aweme = raw.get("aweme_info") or raw.get("awemeInfo") or raw
+        aweme_d = aweme if isinstance(aweme, dict) else {}
+        if aweme_d.get("isPinnedItem") or aweme_d.get("is_top") or raw.get("isPinnedItem"):
+            continue
+        ts = _uploaded_at_seconds(aweme_d, raw)
+        if not ts:
+            continue
+        seen += 1
+        if ts >= cutoff_ts:
+            return False
+    return seen > 0
+
+
 async def _collect_paginated(
     actor,
     client,
@@ -73,10 +99,12 @@ async def _collect_paginated(
     mirror_videos: bool,
     mirror_video_bytes: int,
     extra_item_fields: dict | None = None,
+    newest_first: bool = False,
 ) -> int:
     """fetch_page(cursor) → data 를 받아 페이지네이션하며 수집·push.
 
     fetch_page: async (cursor) -> data dict (itemList/hasMore/cursor 포함).
+    newest_first: 피드가 최신순이면 True — 한 페이지가 전부 cutoff 이전일 때 조기 종료.
     """
     collected = 0
     cursor: int | str = 0
@@ -179,6 +207,9 @@ async def _collect_paginated(
 
         if has_more in (False, 0, "0") or next_cursor is None:
             break
+        if newest_first and _page_all_older_than(items, cutoff_ts):
+            actor.log.info(f"[{label}] 페이지 전체가 dateRange 이전 — 페이지네이션 조기 종료")
+            break
         cursor = next_cursor
         await asyncio.sleep(0.15 + random.random() * 0.15)
 
@@ -255,6 +286,7 @@ async def process_profile(
         mirror_videos=mirror_videos,
         mirror_video_bytes=mirror_video_bytes,
         extra_item_fields=extra,
+        newest_first=True,
     )
 
 

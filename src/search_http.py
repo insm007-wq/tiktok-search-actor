@@ -11,7 +11,7 @@ from typing import Any
 
 from apify import Actor
 
-from xbogus import get_x_bogus  # X-Bogus 서명 (Node 상주 subprocess 경유)
+from xbogus import get_x_bogus_async  # X-Bogus 서명 (Node 상주 subprocess, 스레드 오프로드)
 from generators import generate_device_id, generate_verify_fp
 from session import (
     cookie_dict as _cookie_dict,
@@ -293,7 +293,7 @@ async def fetch_tiktok_search(
 
         async def _signed_get(tag: str, hdrs: dict[str, str] | None = None) -> Any:
             qs = build_qs(params)
-            x_bogus = get_x_bogus(qs, ua)
+            x_bogus = await get_x_bogus_async(qs, ua)
             if VERBOSE_DIAG:
                 actor.log.info(f"[{tag}] X-Bogus: {x_bogus[:10]}... (imp={imp})")
             full_url = f"{SEARCH_API_URL}?{qs}&X-Bogus={urllib.parse.quote(x_bogus, safe='')}"

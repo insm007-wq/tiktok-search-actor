@@ -2,6 +2,7 @@
 import asyncio
 import os
 import time
+from datetime import datetime
 from typing import Any
 
 from curl_cffi.requests import AsyncSession
@@ -24,6 +25,30 @@ from constants import (
 # Phase 2 리팩터 — 거대 함수 전용 모듈 분리
 from search_pipeline import process_keyword  # 상위 파이프라인 (process_keyword → fetch_tiktok_search)
 from diagnostics import RunCounter
+
+
+# 런 종료 직전 작업(백그라운드 push 마무리 + KV 세션 저장)을 위해 남겨두는 여유 시간
+_RUN_END_MARGIN_SEC = 30
+
+
+def _run_seconds_left() -> float | None:
+    """Apify 가 주입하는 런 타임아웃 시각(ACTOR_TIMEOUT_AT)까지 남은 초. 없으면 None (로컬 실행 등)."""
+    raw = (os.environ.get("ACTOR_TIMEOUT_AT") or os.environ.get("APIFY_TIMEOUT_AT") or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp() - time.time()
+    except ValueError:
+        return None
+
+
+def _stage_budget(cap_sec: float | None) -> float | None:
+    """단계별 타임아웃 = min(cap, 남은 런 시간 - 여유). 둘 다 없으면 None (무제한)."""
+    left = _run_seconds_left()
+    if left is None:
+        return cap_sec
+    budget = max(left - _RUN_END_MARGIN_SEC, 5.0)
+    return budget if cap_sec is None else min(cap_sec, budget)
 
 
 def _collapse_search_whitespace(s: str) -> str:
@@ -443,12 +468,13 @@ async def main():
                     # return_exceptions=True: 한 키워드의 예기치 못한 예외가 다른 키워드의
                     # 결과를 cancel/discard 하지 않도록. _run_kw 가 이미 try/except 로 감쌌지만
                     # 그 외 예외(예: cancel·BaseException)도 격리하기 위한 이중 가드.
+                    _search_budget = _stage_budget(_ACTOR_DEADLINE_SEC)
                     _kw_results = await asyncio.wait_for(
                         asyncio.gather(
                             *[_run_kw(kw) for kw in keywords],
                             return_exceptions=True,
                         ),
-                        timeout=_ACTOR_DEADLINE_SEC,
+                        timeout=_search_budget,
                     )
                     for _kw, _res in zip(keywords, _kw_results):
                         if isinstance(_res, BaseException) and not isinstance(_res, asyncio.CancelledError):
@@ -458,7 +484,7 @@ async def main():
                             )
                 except asyncio.TimeoutError:
                     actor.log.warning(
-                        f"[DEADLINE] Actor 전체 {_ACTOR_DEADLINE_SEC}s 도달 — "
+                        f"[DEADLINE] 검색 단계 {int(_search_budget or 0)}s 도달 — "
                         f"완료된 키워드 결과만 반환하고 종료합니다."
                     )
                 actor.log.info(f"[TIMING:search_all_kw] {int((time.monotonic() - _t_search) * 1000)}ms")
@@ -514,17 +540,29 @@ async def main():
                     + [_run_hashtag(t) for t in hashtags]
                 )
                 if _feed_tasks:
+                    _feed_budget = _stage_budget(_ACTOR_DEADLINE_SEC)
                     try:
                         await asyncio.wait_for(
                             asyncio.gather(*_feed_tasks, return_exceptions=True),
-                            timeout=_ACTOR_DEADLINE_SEC,
+                            timeout=_feed_budget,
                         )
                     except asyncio.TimeoutError:
-                        actor.log.warning(f"[DEADLINE] 피드 모드 {_ACTOR_DEADLINE_SEC}s 도달 — 부분 결과 반환")
+                        actor.log.warning(
+                            f"[DEADLINE] 피드 단계 {int(_feed_budget or 0)}s 도달 — 부분 결과 반환"
+                        )
 
                 if video_urls:
+                    # 비디오는 영상마다 즉시 push 하므로 시간 초과로 끊겨도 처리된 row 는 남는다.
+                    _video_budget = _stage_budget(None)
                     try:
-                        await process_videos(actor, client, video_urls, **_feed_common)
+                        await asyncio.wait_for(
+                            process_videos(actor, client, video_urls, **_feed_common),
+                            timeout=_video_budget,
+                        )
+                    except asyncio.TimeoutError:
+                        actor.log.warning(
+                            f"[DEADLINE] 비디오 단계 {int(_video_budget or 0)}s 도달 — 부분 결과 반환"
+                        )
                     except Exception as e:
                         actor.log.error(f"[video] 예외: {type(e).__name__}: {e}")
 

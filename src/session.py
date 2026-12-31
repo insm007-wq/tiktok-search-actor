@@ -16,6 +16,7 @@
   client._tt_device_id              : 19자리 deviceId (세션 수명 고정)
   client._tt_history_len_by_kw      : {keyword: history_len} 키워드별 history_len
   client._tt_warmup_lock            : asyncio.Lock — 병렬 키워드 동시 웜업 방지
+  client._tt_remote_mstoken_down    : True 면 이번 런에서 Railway /mstoken 호출 생략 (mstoken_remote 서킷 브레이커)
 """
 from __future__ import annotations
 
@@ -38,7 +39,9 @@ CURL_IMPERSONATE = "chrome120"
 # 빈 본문(200·0바이트) 시 TLS 지문·세션 교체 재시도용 fallback 순서
 # 프록시 IP가 매번 교체되므로 같은 profile 반복도 의미 있음
 # 주의: curl-cffi==0.7.4 가 지원하는 프로파일만 사용 (chrome131 은 0.8.0+ 부터 — 미지원 시 ImpersonateError).
-SEARCH_IMPERSONATE_FALLBACKS = ("chrome120", "chrome123")
+# 3개여야 search_http / feed_http 의 3회차(attempt>=2) 쿠키 폐기·세션 재수립 경로가 실제로 실행된다
+# (2개일 땐 그 분기가 죽은 코드였음).
+SEARCH_IMPERSONATE_FALLBACKS = ("chrome120", "chrome123", "chrome124")
 
 # 세션 웜업 실패 시 로테이션하는 profile 순서 (최신 우선)
 _SESSION_INIT_IMPERSONATE_ORDER = ("chrome124", "chrome123", "chrome120", "safari17_0")

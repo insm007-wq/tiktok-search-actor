@@ -13,7 +13,7 @@ from typing import Any
 
 from apify import Actor
 
-from xbogus import get_x_bogus
+from xbogus import get_x_bogus_async
 from generators import generate_device_id, generate_verify_fp
 from session import (
     cookie_dict as _cookie_dict,
@@ -90,7 +90,7 @@ async def _signed_feed_get(
     ua: str,
 ) -> Any:
     qs = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
-    x_bogus = get_x_bogus(qs, ua)
+    x_bogus = await get_x_bogus_async(qs, ua)
     full_url = f"{api_url}?{qs}&X-Bogus={urllib.parse.quote(x_bogus, safe='')}"
     cookie_str = "; ".join(f"{k}={v}" for k, v in _cookie_dict(client).items())
     headers = {

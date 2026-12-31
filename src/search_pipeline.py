@@ -426,7 +426,7 @@ async def process_keyword(
     _proxy_country_idx = 0
 
     async def _rotate_proxy_region(reason: str) -> bool:
-        """다음 proxy country + 동일 region + 새 msToken/ttwid 세션으로 전환.
+        """다음 proxy country 로 전환하고 검색 region 도 같은 국가로 바꾼 뒤 새 msToken/ttwid 세션으로 재시도.
         rotated=True 면 caller 가 continue, False 면 모든 옵션 소진 → break.
         stale 세션이 다음 국가에도 영향 주지 않도록 쿠키·msToken 전부 무효화.
         """

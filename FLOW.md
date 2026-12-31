@@ -1,5 +1,8 @@
 # TikTok Search Actor — 시스템 흐름도
 
+> 아래 "재생 시" 흐름의 Railway 프록시(`proxyapify-production…`)는 2026-12-31 기준 서비스가 죽어 있다.
+> 현재 `previewVideoUrl` 은 주로 Apify KV 미러링(`mirrorVideos`, 기본 true)으로 채워진다. 실제 도메인 상수는 `src/constants.py` 의 `RAILWAY_BASE_ORIGIN`.
+
 ## 전체 구조
 
 ```
@@ -23,11 +26,14 @@
 │  GET /api/search/item/full/?...&X-Bogus=...     │
 │                                                 │
 │  빈 응답 시 재시도 흐름:                        │
-│  prefetch → 1차 → 2차 → 3차 →                   │
-│  4차(+0.3s) → 5차_gzip(+0.2s)                   │
+│  prefetch → 1차 → 2차_gzip_only(+0.3s)          │
 │                                                 │
 │  이후 impersonate 교체 + 프록시 IP 로테이션:    │
-│  chrome120 → chrome124 → chrome131              │
+│  chrome120 → chrome123 → chrome124              │
+│  (3회차: 쿠키 폐기 + 세션 재수립)               │
+│                                                 │
+│  첫 페이지 soft-nil·빈 응답이면 프록시 국가     │
+│  KR→JP→DE→US→GB 교체 (검색 region 도 변경)      │
 └──────────────────────┬──────────────────────────┘
                        │ item_list[]
                        ▼

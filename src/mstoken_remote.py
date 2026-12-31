@@ -94,6 +94,14 @@ async def fetch_remote_ms_token(
         client._tt_ms_token = value
         client._tt_ms_token_source = "remote"
     """
+    # 서킷 브레이커: 이번 런에서 이미 네트워크 오류/비-200 으로 실패했다면 다시 부르지 않는다.
+    # (Railway 서비스가 죽어 있을 때 재시도마다 최대 15s 씩 낭비되는 것 방지 — 런 단위로 리셋)
+    if getattr(client, "_tt_remote_mstoken_down", False):
+        return RemoteMsTokenResult(
+            value="", length=0, mode="", cache_hit=False, elapsed_ms=0,
+            source="error", error="circuit_open",
+        )
+
     url = _derive_url()
     if not url:
         actor.log.warning(
@@ -139,8 +147,9 @@ async def fetch_remote_ms_token(
         elapsed = int((time.monotonic() - started) * 1000)
         actor.log.warning(
             f"[STAGE:MSTOKEN] 네트워크 예외 elapsed={elapsed}ms "
-            f"{type(e).__name__}: {e}"
+            f"{type(e).__name__}: {e} → 이번 런에서 remote 호출 중단"
         )
+        client._tt_remote_mstoken_down = True
         return RemoteMsTokenResult(
             value="", length=0, mode="", cache_hit=False, elapsed_ms=elapsed,
             source="error", error=f"{type(e).__name__}: {e}",
@@ -151,8 +160,10 @@ async def fetch_remote_ms_token(
     if r.status_code != 200:
         preview = (r.text or "")[:160]
         actor.log.warning(
-            f"[STAGE:MSTOKEN] http={r.status_code} elapsed={elapsed}ms body={preview!r}"
+            f"[STAGE:MSTOKEN] http={r.status_code} elapsed={elapsed}ms body={preview!r} "
+            f"→ 이번 런에서 remote 호출 중단"
         )
+        client._tt_remote_mstoken_down = True
         return RemoteMsTokenResult(
             value="", length=0, mode="", cache_hit=False, elapsed_ms=elapsed,
             source="error", error=f"http_{r.status_code}",
