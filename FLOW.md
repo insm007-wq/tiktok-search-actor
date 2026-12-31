@@ -1,7 +1,7 @@
 # TikTok Search Actor — 시스템 흐름도
 
 > 아래 "재생 시" 흐름의 Railway 프록시(`proxyapify-production…`)는 2026-12-31 기준 서비스가 죽어 있다.
-> 현재 `previewVideoUrl` 은 주로 Apify KV 미러링(`mirrorVideos`, 기본 true)으로 채워진다. 실제 도메인 상수는 `src/constants.py` 의 `RAILWAY_BASE_ORIGIN`.
+> 현재 `previewVideoUrl` 은 `mirrorVideos`(기본 false)를 켜면 Apify KV 미러링 URL, 끄면 TikTok CDN 원본 URL 이다. 실제 도메인 상수는 `src/constants.py` 의 `RAILWAY_BASE_ORIGIN`.
 
 ## 전체 구조
 

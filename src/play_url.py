@@ -399,7 +399,7 @@ def _merged_video_block(raw: dict, aweme: dict) -> dict:
 
 
 def _first_video_play_url(video: dict) -> str | None:
-    """킬라 호환: 재생 후보 중 프리뷰와 동일 규칙(HLS보다 직링크 우선)."""
+    """재생 후보 중 프리뷰와 동일 규칙(HLS보다 직링크 우선)으로 첫 URL 선택."""
     u = _play_url_candidates(video)
     if not u:
         return None

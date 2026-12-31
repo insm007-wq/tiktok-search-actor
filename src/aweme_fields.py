@@ -91,7 +91,7 @@ def _aweme_unique_id(raw: dict, aweme: dict, fallback: str) -> str:
 
 
 def _hashtags_from_aweme(aweme: dict) -> list[str]:
-    """틱톡킬라 tiktok.ts — item.hashtags 배열."""
+    """데이터셋 row 의 hashtags 배열."""
     tags: list[str] = []
     for t in aweme.get("text_extra") or []:
         if isinstance(t, dict):
@@ -116,7 +116,7 @@ def _safe_int(val: Any) -> int:
 
 
 def _statistics_merged(aweme: dict, raw: dict) -> dict[str, Any]:
-    """틱톡킬라 tiktok.ts — item.views / likes / comments / shares (statistics·stats 변종 병합)."""
+    """데이터셋 row 의 views / likes / comments / shares 용 통계 (statistics·stats 변종 병합)."""
     merged: dict[str, Any] = {}
     for src in (
         aweme.get("statistics"),
@@ -149,7 +149,7 @@ def _first_url_from_named_keys(obj: Any, keys: tuple[str, ...]) -> str | None:
 
 
 def _uploaded_at_seconds(aweme: dict, raw: dict | None = None) -> int:
-    """tiktok.ts: createTime = parseInt(uploadedAt) * 1000 → uploadedAt는 Unix 초.
+    """uploadedAt 은 Unix 초 단위.
     TikTok API 스키마 변동 대비 — aweme / raw / 중첩 dict 전부 훑어 create_time 류 필드 탐색."""
 
     CANDIDATE_KEYS = (

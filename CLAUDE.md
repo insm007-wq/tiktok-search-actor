@@ -80,11 +80,12 @@ python -m py_compile src/*.py       # 구문 검사
 ## 검증 상태와 알려진 이슈
 
 - **프로필/해시태그/비디오 모드는 실제 TikTok API로 검증되지 않았다.** 엔드포인트 파라미터와 resolver 추출 경로는 지식 기반 구현이므로 `apify run`으로 실제 계정·태그를 돌려 secUid 해석과 페이지네이션을 확인하는 것이 최우선 과제.
+- `mirrorVideos` 기본값은 2026-12-31 `false` 로 변경 (영상마다 앞 256KB 를 레지덴셜 프록시로 받아 1,000건당 약 0.26GB ≈ $2 의 프록시 비용 발생 — 가격 경쟁력 문제). 미러링이 꺼지면 `previewVideoUrl` 은 TikTok CDN 원본 URL(수 시간 후 만료)이다. 미리보기가 필요한 소비자는 입력에 `mirrorVideos: true` 를 명시해야 한다.
 - 검색 모드는 원본 레포 시절부터 실서비스에서 동작해 왔다. 검색 row 포맷은 외부 소비자(틱톡킬라 `lib/scrapers/tiktok.ts`)가 의존하므로 필드 제거·이름 변경 금지 (추가는 가능).
-- **Railway `proxy_apify` 서비스(`constants.RAILWAY_BASE_ORIGIN`)는 2026-12-31 기준 죽어 있음** ("Application not found" 404). 원격 msToken·`/v/:id` 프록시 URL은 폴백으로 넘어가 액터는 동작하지만, `TIKTOK_VIDEO_PROXY_SECRET` 이 설정돼 있으면 미러링 실패 row에 죽은 `previewVideoUrl` 이 남는다. 서비스 소스는 별도 레포 `insm007-wq/proxy-apify`.
+- **Railway `proxy_apify` 서비스(`constants.RAILWAY_BASE_ORIGIN`)는 2026-12-31 기준 죽어 있음** ("Application not found" 404). 원격 msToken·`/v/:id` 프록시 URL은 폴백으로 넘어가 액터는 동작하지만, `TIKTOK_VIDEO_PROXY_SECRET` 이 설정돼 있으면 미러링되지 않은 row(미러링 실패 또는 `mirrorVideos=false`, 즉 기본 상태의 모든 row)에 죽은 Railway `previewVideoUrl` 이 남는다 → Apify 콘솔 env 확인 필요. 서비스 소스는 별도 레포 `insm007-wq/proxy-apify`.
 - 2026-12-31 안정성 패치(`ACTOR_SEARCH_REVISION=20261231_v2_stability`)에서 해결: X-Bogus 이벤트 루프 블로킹·응답 무한 대기·stderr 파이프 막힘, 죽어 있던 3회차 재시도 경로, Railway 재시도 낭비, 단계별 시간 예산 누적, 프로필 `dateRange` 조기 종료(한 페이지가 고정 게시물 제외 전부 cutoff 이전이면 중단). 로컬 가짜 클라이언트 테스트로만 검증했고 실제 TikTok 대상 확인은 Apify 테스트 런으로 해야 한다.
 - 개선 후보:
-  - 입력 스키마 `mirrorVideos`·`strictKeywordMatch` 기본값과 `process_*` 함수 기본값 불일치 (현재는 main이 명시 전달해 무해). `maxConcurrentKeywords`가 피드 동시성까지 제어하는 점도 이름과 어긋남.
+  - 입력 스키마 `strictKeywordMatch` 기본값(false)과 `process_keyword` 함수 기본값(True) 불일치 (현재는 main이 명시 전달해 무해). `maxConcurrentKeywords`가 피드 동시성까지 제어하는 점도 이름과 어긋남.
   - 비디오 모드는 모든 요청이 `cache_key="video"` 하나를 공유 → verifyFp·impersonate 캐시가 영상 간 공유됨. 영상도 하나씩 순차 처리.
   - 검색 단계 180s 상한 때문에 `maxConcurrentKeywords=1`에서 키워드가 많으면(키워드당 최대 30s) 뒤쪽 키워드는 실행되지 않는다 (청구 시간 상한 목적의 의도된 동작으로 보임).
 - 권장 작업 순서: ① Apify 테스트 런으로 profile/hashtag/video 실측 → ② Railway 의존 정리 → ③ `search_pipeline`을 `build_item` 기반으로 바꿔 중복 제거 → ④ 의존성 업그레이드(별도 브랜치) → ⑤ 순수 함수(`normalize_*`, `parse_video_id`, `_universal_data`, `build_item`) 단위 테스트를 레포에 추가.
@@ -93,7 +94,7 @@ python -m py_compile src/*.py       # 구문 검사
 
 - Apify 계정 `paul_44` 에는 액터가 3개(TikTok Search Scraper, Tiktok Download Max, Rednote(Xiaohongshu) Download) 있지만, **사용자는 TikTok Search Scraper 하나만 관리한다.** 나머지 둘은 버리기로 결정했으므로 손대지 않는다.
 - 2026-12-31 세 액터 모두 **"Output schema is missing"** 으로 Apify Store 에서 delist 됨 (액터 자체는 직접 링크·API 로 계속 실행 가능). 대응으로 `.actor/output_schema.json` 추가 + `actor.json` 에 `"output": "./output_schema.json"` 연결. 리빌드하면 Apify 가 자동 재검사 후 재등록한다.
-- Railway 가 죽었는데도 액터가 계속 돌았던 이유: 필수 쿠키(ttwid, tt_chain_token)는 액터가 Apify 프록시로 직접 웜업해 얻고, msToken 은 `mstoken.resolve_ms_token` 폴백 사슬 끝의 랜덤 생성값으로도 검색 API 가 통과했으며, `previewVideoUrl` 은 KV 미러링(`mirrorVideos` 기본 true)이 덮어쓰기 때문. 매 런 `[STAGE:MSTOKEN] http=404` 경고가 찍힌다.
+- Railway 가 죽었는데도 액터가 계속 돌았던 이유: 필수 쿠키(ttwid, tt_chain_token)는 액터가 Apify 프록시로 직접 웜업해 얻고, msToken 은 `mstoken.resolve_ms_token` 폴백 사슬 끝의 랜덤 생성값으로도 검색 API 가 통과했으며, `previewVideoUrl` 은 KV 미러링이 덮어썼기 때문 (당시 `mirrorVideos` 기본 true). 매 런 `[STAGE:MSTOKEN] http=404` 경고가 찍힌다.
 - 관련 로컬 폴더(`~/project/`): `proxy-apify` = Railway 서비스 소스(`server.js`, `mstoken_service.js`, `railway.toml`). 재배포하면 `constants.RAILWAY_BASE_ORIGIN` 을 새 도메인으로 바꿔야 한다.
 - 로컬 Mac 환경에는 **Node.js·`apify` CLI·Python 의존성(`apify`, `curl_cffi`)이 설치돼 있지 않고 시스템 Python 은 3.9** (코드는 3.11 필요) → 로컬 실행 불가, 실제 검증은 Apify 콘솔 빌드·테스트 런으로 한다. 이 레포의 git 작성자는 로컬 설정 `Paul <insm007@gmail.com>`.
 

@@ -114,8 +114,8 @@
     "mirrorVideos": {
       "title": "Stable video previews",
       "type": "boolean",
-      "description": "Provide a stable preview URL that stays playable in Console after TikTok's original URL expires.",
-      "default": true
+      "description": "Off by default. When on, the first part of each video (see Preview clip size, 256 KB by default) is downloaded through the residential proxy and stored in the run's key-value store, so previewVideoUrl stays playable in Console after TikTok's original URL expires. This adds proxy traffic for every video.",
+      "default": false
     },
     "mirrorVideoBytes": {
       "title": "Preview clip size (bytes)",

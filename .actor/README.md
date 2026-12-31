@@ -2,7 +2,7 @@
 
 All-in-one TikTok scraper. Give it **search keywords**, **profiles (@username)**, **hashtags (#tag)**, or **direct video URLs** — in any combination — and get back clean, structured JSON for every video: views, likes, comments, shares, hashtags, author info, upload date, thumbnails, and stable playable preview URLs.
 
-Built on a **fast direct HTTP API** (no headless browser), routed through residential proxies, with mirrored preview clips that keep playing in the Apify Console after TikTok's own URLs expire.
+Built on a **fast direct HTTP API** (no headless browser), routed through residential proxies, with optional mirrored preview clips that keep playing in the Apify Console after TikTok's own URLs expire.
 
 ## What can it scrape?
 
@@ -19,7 +19,7 @@ Mix them freely in one run — each result row carries an `inputType` field (`se
 
 - **Fast** — direct API calls, not a slow headless browser. No 20-second waits per video.
 - **Affordable** — from **$0.60 per 1,000 results**. You only pay for successful results.
-- **Stable previews** — `previewVideoUrl` keeps playing after TikTok's signed CDN links expire.
+- **Optional stable previews** — turn on `mirrorVideos` and `previewVideoUrl` keeps playing after TikTok's signed CDN links expire.
 - **Region-aware** — search and scrape in any of 19+ countries; automatic proxy-country rotation when TikTok shadow-filters.
 - **Built for pipelines** — flat JSON, consistent field names, ready for BigQuery, Postgres, Google Sheets, Zapier, Make, n8n.
 
@@ -48,7 +48,7 @@ Provide at least one of `keywords`, `profiles`, `hashtags`, or `videoUrls`.
 | `minPlayCount` | integer | 0 | Exclude videos below this view count. |
 | `minDurationSec` | number | 0 | Exclude videos shorter than N seconds. |
 | `strictKeywordMatch` | boolean | `false` | Search only: drop fuzzy unrelated results. |
-| `mirrorVideos` | boolean | `true` | Store stable preview clips for Console playback. |
+| `mirrorVideos` | boolean | `false` | Store stable preview clips (first 256 KB of each video) for Console playback. Adds proxy traffic per video. |
 | `maxConcurrentKeywords` | integer | 1 | Run N keyword/profile/hashtag jobs in parallel (1–16). |
 | `proxyConfiguration` | object | RESIDENTIAL | Apify proxy group / country. |
 
@@ -134,7 +134,7 @@ TikTok stops paginating once it decides it has shown enough, especially for smal
 
 ### Why do `videoUrl` / `downloadUrl` links stop working after a few hours?
 
-TikTok CDN URLs are signed and expire. For persistent playback use `previewVideoUrl` (enabled by `mirrorVideos=true`, default ON).
+TikTok CDN URLs are signed and expire. For persistent playback set `mirrorVideos=true` (off by default) and use `previewVideoUrl`, or embed the video with `tiktokEmbedUrl`.
 
 ### Are short `vm.tiktok.com` links supported?
 

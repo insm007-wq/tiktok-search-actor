@@ -251,7 +251,7 @@
       },
       "previewVideoUrl": {
         "type": ["string", "null"],
-        "description": "Recommended stable preview URL. Stays playable even after TikTok's original URL expires.",
+        "description": "Preview video URL. With mirrorVideos on, a mirrored clip that stays playable after TikTok's original URL expires; otherwise the TikTok CDN URL (expires after some hours).",
         "format": "uri"
       },
       "previewVideoHls": {

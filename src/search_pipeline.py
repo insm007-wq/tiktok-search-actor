@@ -84,8 +84,8 @@ def _video_url_for_dataset(
 ) -> str | None:
     """데이터셋 videoUrl — 직접 TikTok CDN URL 을 그대로 반환.
 
-    웹(틱톡킬라)은 TikTok 공식 embed iframe(`/player/v1/{id}`)으로 프리뷰를 재생하므로
-    프록시 wrapping 은 더 이상 필요 없음. CDN URL 자체는 `expire`+`ksign` 서명으로
+    프리뷰 재생은 TikTok 공식 embed iframe(`/player/v1/{id}`)으로 가능하므로
+    프록시 wrapping 은 하지 않음. CDN URL 자체는 `expire`+`ksign` 서명으로
     ~12-24h 유효하며, 다운로드/공유 등 외부 용도에 그대로 쓰임.
     """
     if raw_url is None or not isinstance(raw_url, str):
@@ -375,7 +375,7 @@ async def process_keyword(
     proxy_groups: list[str] | None = None,
     proxy_country_order: list[str] | None = None,
 ):
-    """단일 키워드에 대한 데이터 수집 및 정제 (데이터셋 필드는 틱톡킬라 lib/scrapers/tiktok.ts 입력과 호환)."""
+    """단일 키워드에 대한 데이터 수집 및 정제 (외부 소비자가 의존하는 row 포맷 — 필드 제거·이름 변경 금지)."""
     # 단계별 카운터 — 종료 시 [SUMMARY:kw] 한 줄 출력
     from diagnostics import StageCounter
     _stage = StageCounter(keyword)
@@ -681,7 +681,7 @@ async def process_keyword(
                 )
 
                 item_data: dict[str, Any] = {
-                    # --- 틱톡킬라 lib/scrapers/tiktok.ts dataset item 호환 (킬라 코드 변경 없음) ---
+                    # --- 검색 row 포맷: 외부 소비자 호환 유지 (필드 제거·이름 변경 금지, 추가만 가능) ---
                     # previewVideoUrl: 직링크 우선(HLS 제외). 실패 시 playUrlCandidates 순 시도·tiktokEmbedUrl iframe.
                     # CDN URL은 TTL·ORB 가능 — 콘솔 프리뷰와 직접 재생 결과가 다를 수 있음.
                     "id": uid,
@@ -709,7 +709,7 @@ async def process_keyword(
                         "thumbnail": thumb_display,
                         "cover": thumb_display,
                     },
-                    # tiktok.ts 폴백 체인: thumbnail → image → coverImage → …
+                    # 썸네일 폴백 체인: thumbnail → image → coverImage → …
                     "thumbnail": thumb_display,
                     "image": thumb_display,
                     "coverImage": thumb_display,

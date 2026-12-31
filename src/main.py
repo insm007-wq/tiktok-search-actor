@@ -226,7 +226,8 @@ async def main():
         opaque_play_url_ttl_sec = max(60, min(opaque_play_url_ttl_sec, 86400 * 7))
 
         use_proxy = bool(input_data.get("useProxy", True))
-        mirror_videos = bool(input_data.get("mirrorVideos", True))
+        # 기본 OFF — 켜면 영상마다 앞 256KB 를 레지덴셜 프록시로 받아 KV 에 저장 (프록시 비용 큼)
+        mirror_videos = bool(input_data.get("mirrorVideos", False))
         strict_keyword_match = bool(input_data.get("strictKeywordMatch", False))
         try:
             mirror_video_bytes = int(input_data.get("mirrorVideoBytes", 262144) or 262144)
