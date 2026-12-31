@@ -1,0 +1,337 @@
+{
+  "actorSpecification": 1,
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "description": "Key fields for quick browsing.",
+      "transformation": {
+        "fields": [
+          "thumbnail",
+          "title",
+          "inputType",
+          "channel",
+          "views",
+          "likes",
+          "comments",
+          "shares",
+          "video",
+          "previewVideoUrl",
+          "uploadedAt",
+          "hashtags",
+          "url",
+          "keywordRelevance"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "thumbnail": {
+            "label": "Thumbnail",
+            "format": "image"
+          },
+          "title": {
+            "label": "Title",
+            "format": "text"
+          },
+          "inputType": {
+            "label": "Source",
+            "format": "text"
+          },
+          "channel": {
+            "label": "Channel"
+          },
+          "views": {
+            "label": "Views",
+            "format": "number"
+          },
+          "likes": {
+            "label": "Likes",
+            "format": "number"
+          },
+          "comments": {
+            "label": "Comments",
+            "format": "number"
+          },
+          "shares": {
+            "label": "Shares",
+            "format": "number"
+          },
+          "video": {
+            "label": "Video"
+          },
+          "previewVideoUrl": {
+            "label": "Preview",
+            "format": "link"
+          },
+          "uploadedAt": {
+            "label": "Uploaded (unix sec)",
+            "format": "number"
+          },
+          "hashtags": {
+            "label": "Hashtags",
+            "format": "array"
+          },
+          "url": {
+            "label": "TikTok page",
+            "format": "link"
+          },
+          "keywordRelevance": {
+            "label": "Match",
+            "format": "text"
+          }
+        }
+      }
+    }
+  },
+  "fields": {
+    "type": "object",
+    "required": ["id"],
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "TikTok video unique ID (aweme_id)."
+      },
+      "title": {
+        "type": "string",
+        "description": "First line of the video description, truncated to 2000 chars."
+      },
+      "views": {
+        "type": "integer",
+        "description": "Play count.",
+        "minimum": 0
+      },
+      "likes": {
+        "type": "integer",
+        "description": "Like (digg) count.",
+        "minimum": 0
+      },
+      "comments": {
+        "type": "integer",
+        "description": "Comment count.",
+        "minimum": 0
+      },
+      "shares": {
+        "type": "integer",
+        "description": "Share count.",
+        "minimum": 0
+      },
+      "hashtags": {
+        "type": "array",
+        "description": "Hashtag names extracted from text_extra and description fallbacks.",
+        "items": { "type": "string" }
+      },
+      "uploadedAt": {
+        "type": "integer",
+        "description": "Upload timestamp in Unix seconds. 0 when unknown.",
+        "minimum": 0
+      },
+      "channel": {
+        "type": "object",
+        "description": "Author / creator profile.",
+        "properties": {
+          "username": {
+            "type": ["string", "null"],
+            "description": "@handle (unique_id)."
+          },
+          "name": {
+            "type": ["string", "null"],
+            "description": "Display nickname."
+          },
+          "url": {
+            "type": ["string", "null"],
+            "description": "Channel URL (https://www.tiktok.com/@{username}).",
+            "format": "uri"
+          },
+          "followers": {
+            "type": ["integer", "null"],
+            "description": "Follower count when TikTok exposes it; null otherwise."
+          },
+          "avatar": {
+            "type": ["string", "null"],
+            "description": "Author avatar URL.",
+            "format": "uri"
+          }
+        }
+      },
+      "video": {
+        "type": "object",
+        "description": "Primary video block (duration + preview URLs).",
+        "properties": {
+          "duration": {
+            "type": "number",
+            "description": "Video length in seconds.",
+            "minimum": 0
+          },
+          "url": {
+            "type": ["string", "null"],
+            "description": "Playable preview URL (mirrored KV / worker proxy / CDN).",
+            "format": "uri"
+          },
+          "thumbnail": {
+            "type": ["string", "null"],
+            "description": "Thumbnail image URL.",
+            "format": "uri"
+          },
+          "cover": {
+            "type": ["string", "null"],
+            "description": "Cover image URL (same as thumbnail).",
+            "format": "uri"
+          }
+        }
+      },
+      "thumbnail": {
+        "type": ["string", "null"],
+        "description": "Top-level thumbnail (alias of video.thumbnail).",
+        "format": "uri"
+      },
+      "image": {
+        "type": ["string", "null"],
+        "description": "Alias of thumbnail.",
+        "format": "uri"
+      },
+      "coverImage": {
+        "type": ["string", "null"],
+        "description": "Alias of thumbnail.",
+        "format": "uri"
+      },
+      "dynamicCover": {
+        "type": ["string", "null"],
+        "description": "Alias of thumbnail.",
+        "format": "uri"
+      },
+      "url": {
+        "type": ["string", "null"],
+        "description": "Public TikTok post page URL.",
+        "format": "uri"
+      },
+      "link": {
+        "type": ["string", "null"],
+        "description": "Alias of url.",
+        "format": "uri"
+      },
+      "href": {
+        "type": ["string", "null"],
+        "description": "Alias of url.",
+        "format": "uri"
+      },
+      "postPage": {
+        "type": ["string", "null"],
+        "description": "Alias of url.",
+        "format": "uri"
+      },
+      "tiktokUrl": {
+        "type": ["string", "null"],
+        "description": "Alias of url.",
+        "format": "uri"
+      },
+      "videoPage": {
+        "type": ["string", "null"],
+        "description": "Alias of url.",
+        "format": "uri"
+      },
+      "tiktokEmbedUrl": {
+        "type": ["string", "null"],
+        "description": "Official TikTok embed URL (https://www.tiktok.com/embed/v2/{id}). Recommended iframe src for website previews — more permissive than /player/v1/. Present when id is numeric.",
+        "format": "uri"
+      },
+      "originalVideoUrl": {
+        "type": ["string", "null"],
+        "description": "Original TikTok play URL. Expires over time — prefer previewVideoUrl for stability.",
+        "format": "uri"
+      },
+      "videoUrl": {
+        "type": ["string", "null"],
+        "description": "Alias of originalVideoUrl.",
+        "format": "uri"
+      },
+      "downloadUrl": {
+        "type": ["string", "null"],
+        "description": "Alias of originalVideoUrl (not guaranteed to play outside TikTok).",
+        "format": "uri"
+      },
+      "previewVideoUrl": {
+        "type": ["string", "null"],
+        "description": "Recommended stable preview URL. Stays playable even after TikTok's original URL expires.",
+        "format": "uri"
+      },
+      "previewVideoHls": {
+        "type": ["string", "null"],
+        "description": "HLS variant of the preview URL when TikTok returns one.",
+        "format": "uri"
+      },
+      "previewEmbedHtml": {
+        "type": ["string", "null"],
+        "description": "HTML <iframe> embed snippet. Present only when includePreviewEmbedHtml=true."
+      },
+      "previewVideoUrlOpaque": {
+        "type": ["string", "null"],
+        "description": "Signed stable preview URL (short form). Present only when includeOpaquePreviewVideoUrl is enabled.",
+        "format": "uri"
+      },
+      "playUrlCandidates": {
+        "type": "array",
+        "description": "Ordered list of all playable URLs returned by TikTok for this video.",
+        "items": { "type": "string", "format": "uri" }
+      },
+      "thumbnailCdn": {
+        "type": ["string", "null"],
+        "description": "Raw TikTok thumbnail URL. Expires over time — prefer thumbnail/thumbnailProxy for stability.",
+        "format": "uri"
+      },
+      "thumbnailWsrv": {
+        "type": ["string", "null"],
+        "description": "Stable thumbnail proxy URL. Renders reliably from Apify Console.",
+        "format": "uri"
+      },
+      "thumbnailProxy": {
+        "type": ["string", "null"],
+        "description": "Alias of thumbnailWsrv.",
+        "format": "uri"
+      },
+      "videoUrlCdn": {
+        "type": ["string", "null"],
+        "description": "Alternative play URL for dataset playback.",
+        "format": "uri"
+      },
+      "keywordRelevance": {
+        "type": "string",
+        "description": "high = keyword appeared in a primary field; none = TikTok fuzzy result; n/a = no keyword given.",
+        "enum": ["high", "none", "n/a"]
+      },
+      "keywordMatchedIn": {
+        "type": "array",
+        "description": "Field names in which the keyword was matched (desc / author_nickname / author_unique_id / hashtags).",
+        "items": { "type": "string" }
+      },
+      "searchKeyword": {
+        "type": ["string", "null"],
+        "description": "The original search keyword. Present only when includeSearchKeywords=true."
+      },
+      "inputType": {
+        "type": ["string", "null"],
+        "description": "Which input produced this row: search / profile / hashtag / video.",
+        "enum": ["search", "profile", "hashtag", "video"]
+      },
+      "sourceProfile": {
+        "type": ["string", "null"],
+        "description": "The @username this row was scraped from. Present only for profile input."
+      },
+      "sourceHashtag": {
+        "type": ["string", "null"],
+        "description": "The hashtag this row was scraped from. Present only for hashtag input."
+      },
+      "authorFollowers": {
+        "type": ["integer", "null"],
+        "description": "Resolved follower count of the scraped profile. Present only for profile input."
+      },
+      "previewUrlDiagnostics": {
+        "type": ["object", "null"],
+        "description": "Probe results for preview URL playability. Present only when diagnosePlayUrls=true and the item was sampled."
+      },
+      "previewPlaybackHint": {
+        "type": ["string", "null"],
+        "description": "Human-readable hint derived from previewUrlDiagnostics (e.g. 'CDN blocked, use workerProxy')."
+      }
+    }
+  }
+}

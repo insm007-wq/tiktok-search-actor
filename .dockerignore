@@ -1,0 +1,40 @@
+.git
+.gitignore
+.github
+.cursor
+.claude
+.cp-images
+.idea
+.vscode
+
+# Markdown / docs (bundled via .actor/, not needed in image)
+*.md
+FLOW.md
+
+# Screenshots / scratch
+src/image.png
+*.png
+!src/xbogus.js
+
+# Python caches
+__pycache__
+**/__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# Virtualenvs
+.venv
+venv
+env
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+dist
+build
+*.egg-info

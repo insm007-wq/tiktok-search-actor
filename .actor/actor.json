@@ -1,0 +1,33 @@
+{
+  "actorSpecification": 1,
+  "name": "tiktok-search",
+  "title": "TikTok Scraper",
+  "description": "All-in-one TikTok scraper — search by keyword, scrape profiles, hashtags, or direct video URLs. Extract engagement stats, author info, hashtags, upload date, thumbnails, and stable playable preview URLs. Fast HTTP API (no headless browser), residential proxy, from $0.60 / 1,000 results.",
+  "version": "0.1",
+  "buildTag": "latest",
+  "categories": ["SOCIAL_MEDIA", "VIDEOS"],
+  "seoTitle": "TikTok Scraper — Profiles, Hashtags, Search, Video URLs API",
+  "seoDescription": "Scrape TikTok by keyword search, profile (@username), hashtag (#tag) or direct video URL. Extract views, likes, comments, shares, hashtags, author, upload date, thumbnails and stable playable preview URLs. Fast, no browser, residential proxy. JSON ready for BigQuery, Sheets, Zapier, Make, n8n.",
+  "minMemoryMbytes": 1024,
+  "maxMemoryMbytes": 4096,
+  "defaultRunOptions": {
+    "timeoutSecs": 600,
+    "memoryMbytes": 2048
+  },
+  "environmentVariables": {
+    "ACTOR_SESSION_WAIT_FOR_LOAD": "domcontentloaded",
+    "ACTOR_BROWSER_TIMEOUT_MS": "90000",
+    "ACTOR_SESSION_RETRIES": "2",
+    "ACTOR_SESSION_RETRY_DELAY_SEC": "3",
+    "ACTOR_SLEEP_AFTER": "1",
+    "ACTOR_REQUEST_RETRIES": "3",
+    "ACTOR_SUPPLEMENT_LATEST": "true",
+    "ACTOR_RUN_TIMEOUT_SEC": "600",
+    "ACTOR_PUSH_CHUNK_SIZE": "50"
+  },
+  "storages": {
+    "dataset": "./dataset_schema.json"
+  },
+  "output": "./output_schema.json",
+  "dockerfile": "../Dockerfile"
+}

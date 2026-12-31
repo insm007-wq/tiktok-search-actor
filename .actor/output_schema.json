@@ -1,0 +1,19 @@
+{
+  "actorOutputSchemaVersion": 1,
+  "title": "TikTok Scraper output",
+  "description": "Scraped TikTok videos (one row per video) and mirrored preview video files.",
+  "properties": {
+    "overview": {
+      "type": "string",
+      "title": "Videos",
+      "description": "All scraped videos with engagement stats, author info, hashtags, upload date, thumbnails and preview URLs.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
+    },
+    "mirroredVideos": {
+      "type": "string",
+      "title": "Mirrored preview videos",
+      "description": "Key-value store holding mirrored preview video files (video_<id>.mp4) when mirrorVideos is enabled.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/keys"
+    }
+  }
+}
